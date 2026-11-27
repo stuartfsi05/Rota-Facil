@@ -1,0 +1,316 @@
+import type {
+  AddressSuggestion,
+  GpsApp,
+  OriginPoint,
+  RouteStop,
+} from "@/types/route";
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeForMatch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Formata um resultado bruto da Geoapify (JSON ou GeoJSON Feature) em um objeto padronizado.
+ */
+export function formatGeoapifyItem(
+  rawItem: Record<string, unknown>
+): AddressSuggestion | null {
+  const props =
+    rawItem.properties && typeof rawItem.properties === "object"
+      ? (rawItem.properties as Record<string, unknown>)
+      : rawItem;
+
+  const geometry =
+    rawItem.geometry && typeof rawItem.geometry === "object"
+      ? (rawItem.geometry as Record<string, unknown>)
+      : null;
+
+  const coords = Array.isArray(geometry?.coordinates)
+    ? geometry.coordinates
+    : null;
+
+  const lat =
+    asFiniteNumber(props.lat) ??
+    (coords && coords.length >= 2 ? asFiniteNumber(coords[1]) : null);
+  const lon =
+    asFiniteNumber(props.lon) ??
+    (coords && coords.length >= 2 ? asFiniteNumber(coords[0]) : null);
+
+  if (lat === null || lon === null) {
+    return null;
+  }
+
+  const street = asString(props.street) || asString(props.name);
+  const housenumber = asString(props.housenumber);
+  const suburb =
+    asString(props.suburb) ||
+    asString(props.district) ||
+    asString(props.neighbourhood) ||
+    asString(props.quarter);
+  const city =
+    asString(props.city) ||
+    asString(props.town) ||
+    asString(props.municipality) ||
+    asString(props.village) ||
+    asString(props.county);
+  const stateCode = asString(props.state_code) || asString(props.state);
+  const formattedRaw = asString(props.formatted).replace(/,\s*Brasil$/i, "");
+
+  const streetPart =
+    street && housenumber
+      ? `${street}, ${housenumber}`
+      : street || asString(props.address_line1);
+
+  const cityWithState =
+    city && stateCode && stateCode.length <= 3
+      ? `${city} - ${stateCode.toUpperCase()}`
+      : city;
+
+  const locationPart = [suburb, cityWithState].filter(Boolean).join(", ");
+
+  let label = formattedRaw;
+  if (streetPart && locationPart) {
+    label = `${streetPart} - ${locationPart}`;
+  } else if (streetPart) {
+    label = streetPart;
+  } else if (locationPart) {
+    label = locationPart;
+  }
+
+  if (!label) {
+    label = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  }
+
+  const id =
+    asString(props.place_id) ||
+    `${lat.toFixed(6)},${lon.toFixed(6)}:${label.slice(0, 40)}`;
+
+  return {
+    id,
+    label,
+    street,
+    housenumber,
+    suburb,
+    city,
+    lat,
+    lon,
+  };
+}
+
+/**
+ * Extrai o número da casa/prédio digitado pelo usuário, evitando confundir
+ * CEPs ou números que fazem parte do próprio nome da rua (ex.: "Rua 7 de Setembro").
+ */
+export function extractHouseNumber(
+  rawInput: string,
+  streetName?: string
+): string | null {
+  if (!rawInput || typeof rawInput !== "string") return null;
+
+  // Remove CEP antes de buscar número da porta
+  let working = rawInput.replace(/\b\d{5}-?\d{3}\b/g, " ").trim();
+  if (!working) return null;
+
+  // Se soubermos o nome da rua retornado pela API, removemos o prefixo correspondente
+  // para não confundir "Rua 24" ou "Rua 7 de Setembro" com número da casa.
+  if (streetName && streetName.trim().length > 0) {
+    const normStreet = normalizeForMatch(streetName);
+    const normWorking = normalizeForMatch(working);
+    if (normStreet && normWorking.startsWith(normStreet)) {
+      const streetTokens = normStreet.split(" ").filter(Boolean);
+      const tokenPattern = streetTokens.map(escapeRegExp).join("[^a-z0-9]+");
+      const prefixRegex = new RegExp(`^\\s*${tokenPattern}`, "i");
+      const stripped = working
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(prefixRegex, "")
+        .trim();
+      if (stripped.length > 0) {
+        working = stripped;
+      } else {
+        return null;
+      }
+    }
+  }
+
+  // 1) Padrão explícito após vírgula ou "nº" / "n." / "num"
+  const explicitMatch = working.match(
+    /(?:,\s*|\bn[º°.]?\s+|\bnum(?:ero)?\.?\s+)(\d{1,5}[a-zA-Z]?)\b/i
+  );
+  if (explicitMatch?.[1]) {
+    return explicitMatch[1].toUpperCase();
+  }
+
+  // 2) Se working já começa com número depois de remover o nome da rua
+  const leadingMatch = working.match(
+    /^\s*(\d{1,5}[a-zA-Z]?)(?:\s*[-,]|$|\s+(?!de\b))/i
+  );
+  if (
+    leadingMatch?.[1] &&
+    working.length < rawInput.replace(/\b\d{5}-?\d{3}\b/g, " ").trim().length
+  ) {
+    return leadingMatch[1].toUpperCase();
+  }
+
+  // 3) Número no final do logradouro ou antes de " - Bairro" / ", Cidade"
+  // Ignora números seguidos de "de <mês/palavra>" (ex.: "7 de Setembro") ou prefixos de rodovia/km
+  const cleanedDates = working
+    .replace(/\b\d{1,2}\s+de\s+[a-zA-ZÀ-ÿ]+/gi, " ")
+    .replace(/\b(?:km|br|sp|mg|rj|pr|rs|ba|go|ce|pe|sc)\s*[-]?\s*\d+/gi, " ");
+
+  const trailingMatch = cleanedDates.match(
+    /(?:^|\s)(\d{1,5}[a-zA-Z]?)(?=\s*(?:[-,]|$))/
+  );
+  if (trailingMatch?.[1]) {
+    return trailingMatch[1].toUpperCase();
+  }
+
+  return null;
+}
+
+function labelContainsNumber(label: string, num: string): boolean {
+  const regex = new RegExp(
+    `(?:^|[,\\s-])${escapeRegExp(num)}(?:$|[,\\s-])`,
+    "i"
+  );
+  return regex.test(label);
+}
+
+/**
+ * Garante que o número da casa digitado pelo usuário permaneça no endereço final
+ * mesmo quando a Geoapify retorna apenas o nome da rua sem o número.
+ */
+export function preserveHouseNumber(
+  rawInput: string,
+  formattedLabel: string,
+  apiHouseNumber?: string,
+  streetName?: string
+): string {
+  const cleanLabel = formattedLabel.trim();
+  const apiNum = apiHouseNumber?.trim();
+
+  if (apiNum && labelContainsNumber(cleanLabel, apiNum)) {
+    return cleanLabel;
+  }
+
+  const targetNum =
+    apiNum || extractHouseNumber(rawInput, streetName) || undefined;
+  if (!targetNum) {
+    return cleanLabel;
+  }
+
+  if (labelContainsNumber(cleanLabel, targetNum)) {
+    return cleanLabel;
+  }
+
+  const dashIdx = cleanLabel.indexOf(" - ");
+  const commaIdx = cleanLabel.indexOf(",");
+
+  if (commaIdx !== -1 && (dashIdx === -1 || commaIdx < dashIdx)) {
+    return `${cleanLabel.slice(0, commaIdx)}, ${targetNum}${cleanLabel.slice(commaIdx)}`;
+  }
+
+  if (dashIdx !== -1) {
+    return `${cleanLabel.slice(0, dashIdx)}, ${targetNum}${cleanLabel.slice(dashIdx)}`;
+  }
+
+  return `${cleanLabel}, ${targetNum}`;
+}
+
+/**
+ * Limpa linhas coladas do WhatsApp (numerações, marcadores, horários de chat, linhas vazias).
+ */
+export function cleanBatchLines(lines: string[]): string[] {
+  const cleaned: string[] = [];
+
+  for (const raw of lines) {
+    if (typeof raw !== "string") continue;
+
+    let line = raw
+      // Remove cabeçalho de mensagem copiada do WhatsApp: "[10:30, 27/11/2026] João: "
+      .replace(
+        /^\[\d{1,2}:\d{2}(?:,\s*\d{1,2}\/\d{1,2}\/\d{2,4})?\]\s*[^:]{1,40}:\s*/i,
+        ""
+      )
+      .trim();
+
+    // Remove numerações e marcadores repetidos no início: "1 - ", "1) ", "1. ", "• ", "- "
+    let prev = "";
+    while (line !== prev) {
+      prev = line;
+      line = line
+        .replace(/^(?:\d{1,3}\s*[-.)–—:]\s*|[•●▪▫◦‣⁃*+\-–—]+\s*)/, "")
+        .trim();
+    }
+
+    line = line.replace(/\s+/g, " ").trim();
+
+    // Ignora linhas vazias, muito curtas ou apenas números
+    if (line.length < 4 || /^\d+$/.test(line)) {
+      continue;
+    }
+
+    cleaned.push(line);
+  }
+
+  return cleaned;
+}
+
+/**
+ * Retorna o texto exato do endereço para enviar no Deep Link do GPS,
+ * assegurando preservação do número da porta e sem incluir observações pessoais.
+ */
+export function getNavigationDestinationText(
+  stop: Pick<RouteStop, "rawInput" | "formatted">
+): string {
+  return preserveHouseNumber(stop.rawInput, stop.formatted);
+}
+
+/**
+ * Monta o Deep Link oficial do Waze ou Google Maps preservando o número exato do endereço.
+ */
+export function buildGpsDeepLink(
+  stop: Pick<RouteStop, "rawInput" | "formatted">,
+  gpsApp: GpsApp
+): string {
+  const destinationText = getNavigationDestinationText(stop);
+  const encoded = encodeURIComponent(destinationText);
+
+  if (gpsApp === "waze") {
+    return `https://waze.com/ul?q=${encoded}&navigate=yes`;
+  }
+
+  return `https://www.google.com/maps/dir/?api=1&destination=${encoded}&travelmode=driving`;
+}
+
+/**
+ * Monta o Deep Link para voltar ao ponto de saída ao concluir todas as entregas.
+ */
+export function buildOriginReturnDeepLink(
+  origin: OriginPoint,
+  gpsApp: GpsApp
+): string {
+  const encoded = encodeURIComponent(origin.label);
+  if (gpsApp === "waze") {
+    return `https://waze.com/ul?q=${encoded}&navigate=yes`;
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${encoded}&travelmode=driving`;
+}
