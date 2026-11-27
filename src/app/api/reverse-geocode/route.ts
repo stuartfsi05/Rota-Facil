@@ -5,6 +5,7 @@ import {
   GEOAPIFY_BASE_URL,
   getGeoapifyApiKey,
 } from "@/lib/geoapify";
+import { enforceApiProtection } from "@/lib/rateLimit";
 
 interface GeoapifyReversePayload {
   results?: Record<string, unknown>[];
@@ -25,6 +26,9 @@ function parseRequiredCoord(
 }
 
 export async function GET(request: NextRequest) {
+  const blocked = enforceApiProtection(request, "reverse-geocode", 20);
+  if (blocked) return blocked;
+
   const { searchParams } = new URL(request.url);
   const lat = parseRequiredCoord(searchParams.get("lat"), -90, 90);
   const lon = parseRequiredCoord(searchParams.get("lon"), -180, 180);

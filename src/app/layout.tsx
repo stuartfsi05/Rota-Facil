@@ -32,14 +32,19 @@ export const viewport: Viewport = {
   themeColor: "#059669",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var s=JSON.parse(localStorage.getItem("rota-facil:v1")||"{}");if(s&&s.theme==="dark"){document.documentElement.classList.add("dark");}else{document.documentElement.classList.remove("dark");}}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="pt-BR">
-      <body className="min-h-dvh bg-slate-50 text-slate-900 antialiased selection:bg-emerald-200 selection:text-slate-900">
+    <html lang="pt-BR" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-dvh bg-slate-50 text-slate-900 antialiased transition-colors selection:bg-emerald-200 selection:text-slate-900 dark:bg-slate-950 dark:text-slate-50 dark:selection:bg-emerald-700 dark:selection:text-white">
         <PwaRegistrar />
         {children}
       </body>

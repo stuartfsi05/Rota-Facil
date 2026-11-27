@@ -1,25 +1,70 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { WifiOff } from "lucide-react";
 import { Header } from "@/components/Header";
 import { HelpModal } from "@/components/HelpModal";
+import { ImportRouteModal } from "@/components/ImportRouteModal";
 import { StepDelivery } from "@/components/StepDelivery";
 import { StepIndicator } from "@/components/StepIndicator";
 import { StepOrigin } from "@/components/StepOrigin";
 import { StepStops } from "@/components/StepStops";
 import { useRouteStore } from "@/hooks/useRouteStore";
+import { decodeShareableRoute } from "@/lib/routeShare";
+import type { GpsApp } from "@/types/route";
+
+function subscribeOnlineStatus(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+function getOnlineSnapshot(): boolean {
+  if (typeof navigator === "undefined") return true;
+  return navigator.onLine;
+}
+
+function subscribeLocationHash(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("hashchange", callback);
+  return () => {
+    window.removeEventListener("hashchange", callback);
+  };
+}
+
+function getLocationHashSnapshot(): string {
+  if (typeof window === "undefined") return "";
+  return window.location.hash;
+}
+
+function clearLocationHash() {
+  if (typeof window === "undefined") return;
+  window.history.replaceState(
+    null,
+    "",
+    `${window.location.pathname}${window.location.search}`
+  );
+  window.dispatchEvent(new Event("hashchange"));
+}
 
 export function RotaFacilApp() {
   const {
     state,
     setStep,
     setGpsPreference,
+    toggleTheme,
     selectOrigin,
     toggleSaveCurrentOrigin,
     useSavedOrigin,
     addStop,
     addStopsBatch,
     removeStop,
+    restoreStop,
+    moveStop,
     updateStopNote,
     updateStopAddress,
     setReturnToOrigin,
@@ -27,10 +72,65 @@ export function RotaFacilApp() {
     markStopDelivered,
     markStopPending,
     bringStopToTop,
+    skipStopForLater,
+    unskipStopToTop,
+    importSharedRoute,
     startNewRoute,
   } = useRouteStore();
 
   const [helpOpen, setHelpOpen] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const isOnline = useSyncExternalStore(
+    subscribeOnlineStatus,
+    getOnlineSnapshot,
+    () => true
+  );
+  const currentHash = useSyncExternalStore(
+    subscribeLocationHash,
+    getLocationHashSnapshot,
+    () => ""
+  );
+
+  const incomingSharedRoute = useMemo(
+    () => decodeShareableRoute(currentHash),
+    [currentHash]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  function showNotice(message: string) {
+    setStatusNotice(message);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setStatusNotice(null);
+      noticeTimerRef.current = null;
+    }, 2600);
+  }
+
+  function handleChangeGps(gps: GpsApp) {
+    if (gps === state.gpsPreference) return;
+    setGpsPreference(gps);
+    showNotice(
+      gps === "waze"
+        ? "GPS alterado para Waze"
+        : "GPS alterado para Google Maps"
+    );
+  }
+
+  function handleToggleTheme() {
+    const nextIsDark = state.theme !== "dark";
+    toggleTheme();
+    showNotice(nextIsDark ? "Modo escuro ativado" : "Modo claro ativado");
+  }
 
   const canAccessStep2 = Boolean(state.origin);
   const canAccessStep3 = Boolean(
@@ -38,19 +138,38 @@ export function RotaFacilApp() {
   );
 
   return (
-    <div className="min-h-dvh bg-slate-50 text-slate-900">
+    <div className="min-h-dvh bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-50">
       <Header
         gpsPreference={state.gpsPreference}
-        onChangeGpsPreference={setGpsPreference}
+        theme={state.theme}
+        onChangeGpsPreference={handleChangeGps}
+        onToggleTheme={handleToggleTheme}
         onOpenHelp={() => setHelpOpen(true)}
       />
 
       <StepIndicator
         currentStep={state.currentStep}
+        stopsCount={state.stops.length}
         canAccessStep2={canAccessStep2}
         canAccessStep3={canAccessStep3}
         onSelectStep={setStep}
       />
+
+      {!isOnline && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-amber-300 bg-amber-50 px-3 py-2 text-amber-950 dark:border-amber-800 dark:bg-amber-950/70 dark:text-amber-100"
+        >
+          <div className="mx-auto flex max-w-md items-center gap-2 text-sm font-bold">
+            <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              Sem internet agora — seu roteiro salvo e os botões de GPS
+              continuam funcionando.
+            </span>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto max-w-md px-3 py-4">
         {state.currentStep === 1 && (
@@ -73,6 +192,8 @@ export function RotaFacilApp() {
             onAddStop={addStop}
             onAddStopsBatch={addStopsBatch}
             onRemoveStop={removeStop}
+            onRestoreStop={restoreStop}
+            onMoveStop={moveStop}
             onUpdateStopNote={updateStopNote}
             onUpdateStopAddress={updateStopAddress}
             onToggleReturnToOrigin={setReturnToOrigin}
@@ -87,16 +208,52 @@ export function RotaFacilApp() {
             gpsPreference={state.gpsPreference}
             returnToOrigin={state.returnToOrigin}
             routeSummary={state.routeSummary}
+            needsReoptimization={Boolean(state.needsReoptimization)}
+            onReoptimized={applyOptimizedRoute}
             onMarkDelivered={markStopDelivered}
             onMarkPending={markStopPending}
             onBringToTop={bringStopToTop}
+            onSkipStop={skipStopForLater}
+            onUnskipStop={unskipStopToTop}
             onAddMoreStops={() => setStep(2)}
             onStartNewRoute={startNewRoute}
           />
         )}
       </main>
 
-      <HelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
+      {statusNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 top-20 z-40 mx-auto flex max-w-md justify-center px-4"
+        >
+          <div className="rounded-full bg-slate-900 px-4 py-2 text-sm font-bold text-white shadow-lg dark:border dark:border-slate-700 dark:bg-slate-800">
+            {statusNotice}
+          </div>
+        </div>
+      )}
+
+      <HelpModal
+        isOpen={helpOpen}
+        theme={state.theme}
+        onToggleTheme={handleToggleTheme}
+        onClose={() => setHelpOpen(false)}
+      />
+
+      <ImportRouteModal
+        payload={incomingSharedRoute}
+        hasActiveStops={state.stops.length > 0}
+        onConfirm={() => {
+          if (incomingSharedRoute) {
+            importSharedRoute(incomingSharedRoute);
+            showNotice("Roteiro compartilhado carregado!");
+          }
+          clearLocationHash();
+        }}
+        onCancel={() => {
+          clearLocationHash();
+        }}
+      />
     </div>
   );
 }

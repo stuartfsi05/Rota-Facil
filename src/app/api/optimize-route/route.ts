@@ -4,12 +4,14 @@ import {
   GEOAPIFY_BASE_URL,
   getGeoapifyApiKey,
 } from "@/lib/geoapify";
+import { enforceApiProtection } from "@/lib/rateLimit";
 import { estimateRoadMetrics, optimizeLocally } from "@/lib/routeFallback";
 import type { OriginPoint, RouteStop } from "@/types/route";
 
 interface OptimizeBody {
   origin?: unknown;
   returnToOrigin?: unknown;
+  returnDestination?: unknown;
   stops?: unknown;
 }
 
@@ -97,6 +99,9 @@ function parseStops(raw: unknown): RouteStop[] | null {
       completed: Boolean(obj.completed),
       completedAt:
         typeof obj.completedAt === "number" ? obj.completedAt : undefined,
+      skippedCount:
+        typeof obj.skippedCount === "number" ? obj.skippedCount : undefined,
+      approximatePosition: Boolean(obj.approximatePosition),
     });
   }
   return parsed;
@@ -105,6 +110,9 @@ function parseStops(raw: unknown): RouteStop[] | null {
 const MAX_ROUTE_STOPS = 100;
 
 export async function POST(request: NextRequest) {
+  const blocked = enforceApiProtection(request, "optimize-route", 20);
+  if (blocked) return blocked;
+
   let body: OptimizeBody;
   try {
     body = (await request.json()) as OptimizeBody;
@@ -139,10 +147,16 @@ export async function POST(request: NextRequest) {
   }
 
   const returnToOrigin = Boolean(body.returnToOrigin);
+  const returnDestination = parseOrigin(body.returnDestination) ?? origin;
 
   // Para 1 parada não há necessidade de gastar créditos na API Route Planner
   if (stops.length === 1) {
-    const metrics = estimateRoadMetrics(origin, stops, returnToOrigin);
+    const metrics = estimateRoadMetrics(
+      origin,
+      stops,
+      returnToOrigin,
+      returnDestination
+    );
     return NextResponse.json({
       orderedStops: [{ ...stops[0], sequenceNumber: 1 }],
       totalDistanceKm: metrics.totalDistanceKm,
@@ -153,7 +167,9 @@ export async function POST(request: NextRequest) {
 
   const apiKey = getGeoapifyApiKey();
   if (!apiKey) {
-    return NextResponse.json(optimizeLocally(origin, stops, returnToOrigin));
+    return NextResponse.json(
+      optimizeLocally(origin, stops, returnToOrigin, returnDestination)
+    );
   }
 
   const agentPayload: {
@@ -164,7 +180,7 @@ export async function POST(request: NextRequest) {
   };
 
   if (returnToOrigin) {
-    agentPayload.end_location = [origin.lon, origin.lat];
+    agentPayload.end_location = [returnDestination.lon, returnDestination.lat];
   }
 
   const plannerBody = {
@@ -193,7 +209,9 @@ export async function POST(request: NextRequest) {
       : null;
 
     if (!actions) {
-      return NextResponse.json(optimizeLocally(origin, stops, returnToOrigin));
+      return NextResponse.json(
+        optimizeLocally(origin, stops, returnToOrigin, returnDestination)
+      );
     }
 
     const orderedStops: RouteStop[] = [];
@@ -223,15 +241,17 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Se alguma parada não foi atribuída pela API, aciona contingência local
     if (orderedStops.length !== stops.length) {
-      return NextResponse.json(optimizeLocally(origin, stops, returnToOrigin));
+      return NextResponse.json(
+        optimizeLocally(origin, stops, returnToOrigin, returnDestination)
+      );
     }
 
     const fallbackMetrics = estimateRoadMetrics(
       origin,
       orderedStops,
-      returnToOrigin
+      returnToOrigin,
+      returnDestination
     );
 
     const totalDistanceKm =
@@ -255,6 +275,8 @@ export async function POST(request: NextRequest) {
       usedFallback: false,
     });
   } catch {
-    return NextResponse.json(optimizeLocally(origin, stops, returnToOrigin));
+    return NextResponse.json(
+      optimizeLocally(origin, stops, returnToOrigin, returnDestination)
+    );
   }
 }

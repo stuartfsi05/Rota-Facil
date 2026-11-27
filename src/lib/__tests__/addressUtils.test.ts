@@ -4,7 +4,10 @@ import {
   cleanBatchLines,
   extractHouseNumber,
   formatGeoapifyItem,
+  inferCityContextFromOrigin,
+  isDuplicateStop,
   preserveHouseNumber,
+  splitAddressAndNote,
 } from "@/lib/addressUtils";
 
 describe("addressUtils", () => {
@@ -92,5 +95,54 @@ describe("addressUtils", () => {
       lat: -25.4284,
       lon: -49.2733,
     });
+  });
+
+  it("identifica paradas duplicadas sem bloquear números diferentes na mesma quadra", () => {
+    const existing = [
+      {
+        formatted: "Avenida Brasil, 450 - Jardim América, Campinas - SP",
+        lat: -22.89,
+        lon: -47.05,
+      },
+    ];
+
+    expect(
+      isDuplicateStop(existing, {
+        formatted: "Avenida Brasil, 450 - Jardim America, Campinas - SP",
+        lat: -22.89,
+        lon: -47.05,
+      })
+    ).toBe(true);
+
+    expect(
+      isDuplicateStop(existing, {
+        formatted: "Avenida Brasil, 452 - Jardim América, Campinas - SP",
+        lat: -22.89001,
+        lon: -47.05001,
+      })
+    ).toBe(false);
+  });
+
+  it("separa complementos e observações de linhas do WhatsApp sem perder a cidade", () => {
+    expect(
+      splitAddressAndNote(
+        "1 - Av. Paulista, 1000 - Apto 42 Falar com Maria - São Paulo"
+      )
+    ).toEqual({
+      cleanAddress: "Av. Paulista, 1000 - São Paulo",
+      extractedNote: "Apto 42 Falar com Maria",
+    });
+
+    expect(
+      splitAddressAndNote("2 - Rua das Flores, 120 - Centro (portão azul)")
+    ).toEqual({
+      cleanAddress: "Rua das Flores, 120 - Centro",
+      extractedNote: "portão azul",
+    });
+
+    expect(
+      inferCityContextFromOrigin("Praça da Sé - Glicério, São Paulo - SP")
+    ).toBe("São Paulo - SP");
+    expect(inferCityContextFromOrigin("Minha localização atual (GPS)")).toBeNull();
   });
 });

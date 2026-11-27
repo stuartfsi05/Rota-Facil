@@ -5,6 +5,8 @@ import {
   GEOAPIFY_BASE_URL,
   getGeoapifyApiKey,
 } from "@/lib/geoapify";
+import { enforceApiProtection } from "@/lib/rateLimit";
+import { resolveCepIfPresent } from "@/lib/viacep";
 import type { AddressSuggestion } from "@/types/route";
 
 interface GeoapifyAutocompletePayload {
@@ -26,6 +28,9 @@ function parseOptionalCoord(
 }
 
 export async function GET(request: NextRequest) {
+  const blocked = enforceApiProtection(request, "autocomplete", 60);
+  if (blocked) return blocked;
+
   const { searchParams } = new URL(request.url);
   const text = (searchParams.get("text") ?? "").trim();
 
@@ -63,9 +68,10 @@ export async function GET(request: NextRequest) {
 
   const lat = parseOptionalCoord(searchParams.get("lat"), -90, 90);
   const lon = parseOptionalCoord(searchParams.get("lon"), -180, 180);
+  const enrichedText = await resolveCepIfPresent(text);
 
   const params = new URLSearchParams({
-    text,
+    text: enrichedText,
     lang: "pt",
     limit: "5",
     filter: "countrycode:br",

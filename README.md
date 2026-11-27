@@ -1,6 +1,6 @@
 # Rota Fácil — Roteirizador de Entregas (Custo R$ 0,00)
 
-Aplicativo web instalável (PWA) feito especialmente para entregadores usarem no celular com uma mão só, alto contraste sob luz do sol e integração direta com **Waze** ou **Google Maps** mantendo o **número exato da casa**.
+Aplicativo web instalável (PWA) feito especialmente para entregadores usarem no celular com uma mão só, modo claro/escuro, alto contraste sob luz do sol e integração direta com **Waze** ou **Google Maps** mantendo o **número exato da casa**.
 
 ---
 
@@ -10,6 +10,8 @@ Aplicativo web instalável (PWA) feito especialmente para entregadores usarem no
 1. Acesse **[myprojects.geoapify.com](https://myprojects.geoapify.com/)** e clique em **Sign Up** (pode entrar com sua conta Google).
 2. Crie um projeto novo (exemplo: `Rota Facil`) — o plano gratuito oferece **3.000 créditos por dia** sem pedir cartão de crédito.
 3. Na aba **API Keys**, copie a sua chave gerada.
+
+> **Dica de Segurança:** Se você já compartilhou ou colou uma chave de teste em algum lugar, gere uma **nova chave** no painel da Geoapify antes de publicar em produção e apague a antiga.
 
 ### Passo 2 — Configurar no computador (para testar localmente)
 1. Copie o arquivo `.env.example` para `.env.local` na raiz do projeto.
@@ -43,9 +45,9 @@ Aplicativo web instalável (PWA) feito especialmente para entregadores usarem no
 
 ### Passo 5 — Como usar na rua no dia a dia
 1. **Saída:** Toque em **Usar onde estou agora (GPS)** ou digite sua casa/depósito e marque para deixar salvo.
-2. **Entregas:** Digite a rua e o número, fale no **microfone** ou toque em **Colar vários do WhatsApp** para importar uma lista inteira de clientes.
-3. **Rota:** Toque em **MONTAR MEU ROTEIRO**. Na rua, basta tocar em **ABRIR NO WAZE** (ou **GOOGLE MAPS**) e, ao finalizar a entrega, tocar em **JÁ ENTREGUEI ✓**.
-   - Se a internet oscilar ou acabar a cota diária da API, o próprio aplicativo ordena as entregas por proximidade automaticamente, sem deixar você na mão.
+2. **Entregas:** Digite a rua com o número (ou CEP), fale no **microfone** ou toque em **Colar vários do WhatsApp** — observações como `"Apto 42"` ou `"Falar com Maria"` são separadas automaticamente e endereços fora da sua região pedem confirmação.
+3. **Rota:** Toque em **MONTAR MEU ROTEIRO**. Na rua, toque em **ABRIR NO WAZE** (ou **GOOGLE MAPS**) e, ao entregar, em **JÁ ENTREGUEI ✓** (ou **Pular para o final** caso o cliente não esteja em casa).
+4. **Enviar rota pronta pelo WhatsApp:** Quem monta o roteiro no computador da loja pode tocar em **Enviar rota no WhatsApp** ou **Copiar link da rota** — o entregador abre o link no celular e a rota já carrega pronta, sem precisar de login nem banco de dados.
 
 ---
 

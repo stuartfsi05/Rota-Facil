@@ -314,3 +314,155 @@ export function buildOriginReturnDeepLink(
   }
   return `https://www.google.com/maps/dir/?api=1&destination=${encoded}&travelmode=driving`;
 }
+
+/**
+ * Evita adicionar endereços duplicados comparando texto normalizado ou
+ * coordenadas muito próximas (~15m) com o mesmo número de porta.
+ */
+export function isDuplicateStop(
+  existing: Array<Pick<RouteStop, "formatted" | "lat" | "lon">>,
+  candidate: Pick<RouteStop, "formatted" | "lat" | "lon">
+): boolean {
+  const normCandidate = normalizeForMatch(candidate.formatted);
+  const candidateNum = extractHouseNumber(candidate.formatted) ?? "";
+
+  return existing.some((item) => {
+    if (normalizeForMatch(item.formatted) === normCandidate) {
+      return true;
+    }
+    const closeCoords =
+      Math.abs(item.lat - candidate.lat) < 0.00015 &&
+      Math.abs(item.lon - candidate.lon) < 0.00015;
+    if (!closeCoords) return false;
+
+    const itemNum = extractHouseNumber(item.formatted) ?? "";
+    return itemNum === candidateNum;
+  });
+}
+
+const NOTE_SEGMENT_REGEX =
+  /^(?:apto\.?|apartamento|ap\.?|bloco|bl\.?|condom[ií]nio|sala|loja|fundos|casa\s+dos\s+fundos|falar\s+com|entregar\s+para|cliente|port[aã]o|portaria|perto\s+d[eoa]|pr[oó]ximo\s+[aà]|ao\s+lado\s+d[eoa]|em\s+frente\s+[aà]|campainha|interfone|obs\.?:?|ref\.?:?)\b/i;
+
+/**
+ * Separa complementos e observações (ex.: "Apto 42", "Falar com Maria", "(portão azul)")
+ * do endereço principal para melhorar a taxa de acerto da geocodificação e já preencher stop.note.
+ */
+export function splitAddressAndNote(rawLine: string): {
+  cleanAddress: string;
+  extractedNote?: string;
+} {
+  let working = rawLine
+    .replace(
+      /^\[\d{1,2}:\d{2}(?:,\s*\d{1,2}\/\d{1,2}\/\d{2,4})?\]\s*[^:]{1,40}:\s*/i,
+      ""
+    )
+    .trim();
+
+  let prev = "";
+  while (working !== prev) {
+    prev = working;
+    working = working
+      .replace(/^(?:\d{1,3}\s*[-.)–—:]\s*|[•●▪▫◦‣⁃*+\-–—]+\s*)/, "")
+      .trim();
+  }
+
+  const notes: string[] = [];
+
+  // 1) Extrai observações entre parênteses
+  working = working.replace(/\(([^()]{2,80})\)/g, (_, inside: string) => {
+    const trimmed = inside.trim();
+    if (trimmed) notes.push(trimmed);
+    return " ";
+  });
+
+  // 2) Avalia segmentos separados por " - " ou "|" antes de extrair sufixos inline
+  const dashParts = working
+    .split(/\s+[-–—]\s+|\s*\|\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const keptDashParts: string[] = [];
+  for (let i = 0; i < dashParts.length; i += 1) {
+    let part = dashParts[i];
+    if (i > 0 && NOTE_SEGMENT_REGEX.test(part)) {
+      notes.push(part);
+      continue;
+    }
+
+    // Extrai sufixos inline explícitos dentro do segmento ("falar com ...", "obs: ...", "ref: ...")
+    const inlineMatch = part.match(
+      /^(.{8,}?)\s+((?:falar\s+com|entregar\s+para|obs\.?:?|ref\.?:?)\s+.+)$/i
+    );
+    if (inlineMatch) {
+      part = inlineMatch[1].trim();
+      notes.push(inlineMatch[2].trim());
+    }
+
+    // Avalia sub-partes separadas por vírgula dentro do segmento (mantendo parte 0)
+    const commaParts = part
+      .split(",")
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    if (commaParts.length > 1) {
+      const keptCommaParts: string[] = [commaParts[0]];
+      for (let j = 1; j < commaParts.length; j += 1) {
+        const sub = commaParts[j];
+        if (NOTE_SEGMENT_REGEX.test(sub)) {
+          notes.push(sub);
+        } else {
+          keptCommaParts.push(sub);
+        }
+      }
+      keptDashParts.push(keptCommaParts.join(", "));
+    } else if (part) {
+      keptDashParts.push(part);
+    }
+  }
+
+  const cleanAddress = keptDashParts
+    .join(" - ")
+    .replace(/\s+/g, " ")
+    .replace(/^[,\s-]+|[,\s-]+$/g, "")
+    .trim();
+
+  const extractedNote =
+    notes.length > 0 ? notes.join(" • ").replace(/\s+/g, " ").trim() : undefined;
+
+  return {
+    cleanAddress: cleanAddress || working.replace(/\s+/g, " ").trim(),
+    extractedNote,
+  };
+}
+
+/**
+ * Infere "Cidade - UF" a partir do rótulo do ponto de saída para evitar buscas ambíguas.
+ */
+export function inferCityContextFromOrigin(originLabel?: string): string | null {
+  if (!originLabel) return null;
+  const trimmed = originLabel.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("Minha localização atual") ||
+    /^-?\d+\.\d+/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const cityStateMatch = trimmed.match(
+    /,\s*([^,-]{2,40}\s*-\s*[A-Z]{2})\s*$/i
+  );
+  if (cityStateMatch?.[1]) {
+    return cityStateMatch[1].trim();
+  }
+
+  const lastComma = trimmed.lastIndexOf(",");
+  if (lastComma !== -1) {
+    const candidate = trimmed.slice(lastComma + 1).trim();
+    if (candidate.length >= 3 && !/^\d+$/.test(candidate)) {
+      return candidate;
+    }
+  }
+
+  return null;
+}

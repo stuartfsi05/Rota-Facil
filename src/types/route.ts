@@ -1,5 +1,7 @@
 export type GpsApp = "waze" | "google_maps";
 
+export type ThemeMode = "light" | "dark";
+
 export type AppStep = 1 | 2 | 3;
 
 export interface Coordinates {
@@ -28,6 +30,8 @@ export interface RouteStop extends Coordinates {
   completed?: boolean;
   completedAt?: number;
   sequenceNumber?: number;
+  skippedCount?: number;
+  approximatePosition?: boolean;
 }
 
 export interface RouteSummary {
@@ -39,11 +43,13 @@ export interface RouteSummary {
 export interface PersistedRouteState {
   currentStep: AppStep;
   gpsPreference: GpsApp;
+  theme: ThemeMode;
   savedOrigin: OriginPoint | null;
   origin: OriginPoint | null;
   stops: RouteStop[];
   returnToOrigin: boolean;
   routeSummary: RouteSummary | null;
+  needsReoptimization?: boolean;
 }
 
 export interface AutocompleteResponse {
@@ -62,10 +68,17 @@ export interface GeocodeBatchFoundItem extends Coordinates {
   id: string;
   rawInput: string;
   formatted: string;
+  note?: string;
+  approximatePosition?: boolean;
+}
+
+export interface GeocodeBatchFarItem extends GeocodeBatchFoundItem {
+  distanceKm: number;
 }
 
 export interface GeocodeBatchResponse {
   found: GeocodeBatchFoundItem[];
+  farAway?: GeocodeBatchFarItem[];
   notFound: string[];
   error?: string;
 }
@@ -73,6 +86,7 @@ export interface GeocodeBatchResponse {
 export interface OptimizeRouteRequest {
   origin: OriginPoint;
   returnToOrigin: boolean;
+  returnDestination?: OriginPoint;
   stops: RouteStop[];
 }
 

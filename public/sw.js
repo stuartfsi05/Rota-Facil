@@ -1,4 +1,4 @@
-const CACHE_NAME = "rota-facil-shell-v1";
+const CACHE_NAME = "rota-facil-shell-v2";
 const PRECACHE_URLS = [
   "/",
   "/manifest.json",
@@ -32,6 +32,15 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+function isStaticCacheableAsset(pathname) {
+  return (
+    pathname.startsWith("/_next/static/") ||
+    pathname.endsWith(".png") ||
+    pathname.endsWith(".svg") ||
+    pathname === "/manifest.json"
+  );
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -40,6 +49,27 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
 
+  // Cache-First para chunks estáticos versionados e ícones (abertura rápida na rua)
+  if (isStaticCacheableAsset(url.pathname)) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request).then((networkResponse) => {
+          if (networkResponse && networkResponse.ok) {
+            const copy = networkResponse.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => undefined);
+          }
+          return networkResponse;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First para navegação da página principal
   event.respondWith(
     fetch(request)
       .then((networkResponse) => {

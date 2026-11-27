@@ -110,4 +110,27 @@ describe("routeFallback", () => {
     ]);
     expect(scrambledOrder.map((s) => s.id)).toEqual(["perto", "meio", "longe"]);
   });
+
+  it("suporta returnDestination separado da origem atual ao recalcular no meio da rota", () => {
+    const streetGps: OriginPoint = {
+      lat: -22.94,
+      lon: -47.11,
+      label: "Na rua",
+    };
+    const homeDepot: OriginPoint = {
+      lat: -22.9056,
+      lon: -47.0608,
+      label: "Depósito",
+    };
+
+    const stops = [
+      makeStop("A", -22.935, -47.1),
+      makeStop("B", -22.91, -47.065),
+    ];
+
+    const openRes = optimizeLocally(streetGps, stops, false, homeDepot);
+    const closedRes = optimizeLocally(streetGps, stops, true, homeDepot);
+
+    expect(closedRes.totalDistanceKm).toBeGreaterThan(openRes.totalDistanceKm);
+  });
 });

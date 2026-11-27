@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useSyncExternalStore } from "react";
+import type { SharedRoutePayload } from "@/lib/routeShare";
 import type {
   AppStep,
   GpsApp,
@@ -8,6 +9,7 @@ import type {
   PersistedRouteState,
   RouteStop,
   RouteSummary,
+  ThemeMode,
 } from "@/types/route";
 
 const STORAGE_KEY = "rota-facil:v1";
@@ -15,12 +17,19 @@ const STORAGE_KEY = "rota-facil:v1";
 const DEFAULT_STATE: PersistedRouteState = {
   currentStep: 1,
   gpsPreference: "waze",
+  theme: "light",
   savedOrigin: null,
   origin: null,
   stops: [],
   returnToOrigin: false,
   routeSummary: null,
+  needsReoptimization: false,
 };
+
+function syncDocumentTheme(theme: ThemeMode) {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("dark", theme === "dark");
+}
 
 const listeners = new Set<() => void>();
 let initialized = false;
@@ -60,6 +69,7 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
 
   const gpsPreference: GpsApp =
     obj.gpsPreference === "google_maps" ? "google_maps" : "waze";
+  const theme: ThemeMode = obj.theme === "dark" ? "dark" : "light";
   const savedOrigin = isValidOrigin(obj.savedOrigin) ? obj.savedOrigin : null;
   const origin = isValidOrigin(obj.origin) ? obj.origin : savedOrigin;
 
@@ -81,6 +91,9 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
           typeof stop.sequenceNumber === "number"
             ? stop.sequenceNumber
             : idx + 1,
+        skippedCount:
+          typeof stop.skippedCount === "number" ? stop.skippedCount : undefined,
+        approximatePosition: Boolean(stop.approximatePosition),
       }))
     : [];
 
@@ -119,11 +132,13 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
   return {
     currentStep,
     gpsPreference,
+    theme,
     savedOrigin,
     origin,
     stops,
     returnToOrigin,
     routeSummary,
+    needsReoptimization: Boolean(obj.needsReoptimization && routeSummary),
   };
 }
 
@@ -142,10 +157,12 @@ function ensureInitialized() {
   if (initialized || typeof window === "undefined") return;
   initialized = true;
   cachedState = readFromLocalStorage();
+  syncDocumentTheme(cachedState.theme);
 
   window.addEventListener("storage", (event) => {
     if (event.key === STORAGE_KEY) {
       cachedState = readFromLocalStorage();
+      syncDocumentTheme(cachedState.theme);
       listeners.forEach((listener) => listener());
     }
   });
@@ -153,6 +170,7 @@ function ensureInitialized() {
 
 function commitState(next: PersistedRouteState) {
   cachedState = next;
+  syncDocumentTheme(next.theme);
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -197,6 +215,19 @@ export function useRouteStore() {
     commitState({ ...cur, gpsPreference });
   }, []);
 
+  const setTheme = useCallback((theme: ThemeMode) => {
+    const cur = getSnapshot();
+    commitState({ ...cur, theme });
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    const cur = getSnapshot();
+    commitState({
+      ...cur,
+      theme: cur.theme === "dark" ? "light" : "dark",
+    });
+  }, []);
+
   const selectOrigin = useCallback(
     (origin: OriginPoint, saveAsDefault?: boolean) => {
       const cur = getSnapshot();
@@ -206,10 +237,17 @@ export function useRouteStore() {
           : saveAsDefault === false
           ? null
           : cur.savedOrigin;
+      const originChanged =
+        !cur.origin ||
+        cur.origin.lat !== origin.lat ||
+        cur.origin.lon !== origin.lon;
       commitState({
         ...cur,
         origin,
         savedOrigin,
+        needsReoptimization:
+          Boolean(cur.needsReoptimization) ||
+          (Boolean(cur.routeSummary) && originChanged),
       });
     },
     []
@@ -226,9 +264,16 @@ export function useRouteStore() {
   const useSavedOrigin = useCallback(() => {
     const cur = getSnapshot();
     if (!cur.savedOrigin) return;
+    const originChanged =
+      !cur.origin ||
+      cur.origin.lat !== cur.savedOrigin.lat ||
+      cur.origin.lon !== cur.savedOrigin.lon;
     commitState({
       ...cur,
       origin: cur.savedOrigin,
+      needsReoptimization:
+        Boolean(cur.needsReoptimization) ||
+        (Boolean(cur.routeSummary) && originChanged),
     });
   }, []);
 
@@ -245,6 +290,7 @@ export function useRouteStore() {
     commitState({
       ...cur,
       stops: nextStops,
+      needsReoptimization: Boolean(cur.routeSummary),
     });
   }, []);
 
@@ -261,6 +307,7 @@ export function useRouteStore() {
       commitState({
         ...cur,
         stops: [...cur.stops, ...appended],
+        needsReoptimization: Boolean(cur.routeSummary),
       });
     },
     []
@@ -275,8 +322,45 @@ export function useRouteStore() {
       ...cur,
       stops: filtered,
       routeSummary: filtered.length === 0 ? null : cur.routeSummary,
+      needsReoptimization: filtered.length > 0 && Boolean(cur.routeSummary),
       currentStep:
         cur.currentStep === 3 && filtered.length === 0 ? 2 : cur.currentStep,
+    });
+  }, []);
+
+  const restoreStop = useCallback((stop: RouteStop, index: number) => {
+    const cur = getSnapshot();
+    if (cur.stops.some((s) => s.id === stop.id)) return;
+    const clampedIndex = Math.max(0, Math.min(index, cur.stops.length));
+    const nextStops = [...cur.stops];
+    nextStops.splice(clampedIndex, 0, stop);
+    const renumbered = nextStops.map((s, idx) => ({
+      ...s,
+      sequenceNumber: idx + 1,
+    }));
+    commitState({
+      ...cur,
+      stops: renumbered,
+      needsReoptimization: Boolean(cur.routeSummary),
+    });
+  }, []);
+
+  const moveStop = useCallback((id: string, direction: "up" | "down") => {
+    const cur = getSnapshot();
+    const idx = cur.stops.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+    const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= cur.stops.length) return;
+
+    const reordered = [...cur.stops];
+    const temp = reordered[idx];
+    reordered[idx] = reordered[targetIdx];
+    reordered[targetIdx] = temp;
+
+    commitState({
+      ...cur,
+      stops: reordered.map((s, i) => ({ ...s, sequenceNumber: i + 1 })),
+      needsReoptimization: Boolean(cur.routeSummary),
     });
   }, []);
 
@@ -309,7 +393,12 @@ export function useRouteStore() {
 
   const setReturnToOrigin = useCallback((returnToOrigin: boolean) => {
     const cur = getSnapshot();
-    commitState({ ...cur, returnToOrigin });
+    commitState({
+      ...cur,
+      returnToOrigin,
+      needsReoptimization:
+        Boolean(cur.routeSummary) && cur.returnToOrigin !== returnToOrigin,
+    });
   }, []);
 
   const applyOptimizedRoute = useCallback(
@@ -327,6 +416,7 @@ export function useRouteStore() {
         ...cur,
         stops: merged,
         routeSummary,
+        needsReoptimization: false,
         currentStep: 3,
       });
     },
@@ -378,16 +468,90 @@ export function useRouteStore() {
     });
   }, []);
 
+  const skipStopForLater = useCallback((id: string) => {
+    const cur = getSnapshot();
+    const pending = cur.stops.filter((s) => !s.completed);
+    const completed = cur.stops.filter((s) => s.completed);
+    const target = pending.find((s) => s.id === id);
+    if (!target || pending.length <= 1) return;
+
+    const updatedTarget: RouteStop = {
+      ...target,
+      skippedCount: (target.skippedCount ?? 0) + 1,
+    };
+
+    const reorderedPending = [
+      ...pending.filter((s) => s.id !== id),
+      updatedTarget,
+    ];
+
+    const merged = [...reorderedPending, ...completed].map((s, idx) => ({
+      ...s,
+      sequenceNumber: idx + 1,
+    }));
+
+    commitState({
+      ...cur,
+      stops: merged,
+    });
+  }, []);
+
+  const unskipStopToTop = useCallback((id: string) => {
+    const cur = getSnapshot();
+    const pending = cur.stops.filter((s) => !s.completed);
+    const completed = cur.stops.filter((s) => s.completed);
+    const target = pending.find((s) => s.id === id);
+    if (!target) return;
+
+    const prevSkipped = Math.max(0, (target.skippedCount ?? 1) - 1);
+    const restoredTarget: RouteStop = {
+      ...target,
+      skippedCount: prevSkipped > 0 ? prevSkipped : undefined,
+    };
+
+    const reorderedPending = [
+      restoredTarget,
+      ...pending.filter((s) => s.id !== id),
+    ];
+
+    const merged = [...reorderedPending, ...completed].map((s, idx) => ({
+      ...s,
+      sequenceNumber: idx + 1,
+    }));
+
+    commitState({
+      ...cur,
+      stops: merged,
+    });
+  }, []);
+
+  const importSharedRoute = useCallback((payload: SharedRoutePayload) => {
+    const cur = getSnapshot();
+    commitState({
+      currentStep: 3,
+      gpsPreference: cur.gpsPreference,
+      theme: cur.theme,
+      savedOrigin: cur.savedOrigin,
+      origin: payload.origin,
+      stops: payload.stops,
+      returnToOrigin: payload.returnToOrigin,
+      routeSummary: payload.routeSummary,
+      needsReoptimization: false,
+    });
+  }, []);
+
   const startNewRoute = useCallback(() => {
     const cur = getSnapshot();
     commitState({
       currentStep: 1,
       gpsPreference: cur.gpsPreference,
+      theme: cur.theme,
       savedOrigin: cur.savedOrigin,
       origin: cur.savedOrigin,
       stops: [],
       returnToOrigin: false,
       routeSummary: null,
+      needsReoptimization: false,
     });
   }, []);
 
@@ -395,12 +559,16 @@ export function useRouteStore() {
     state,
     setStep,
     setGpsPreference,
+    setTheme,
+    toggleTheme,
     selectOrigin,
     toggleSaveCurrentOrigin,
     useSavedOrigin,
     addStop,
     addStopsBatch,
     removeStop,
+    restoreStop,
+    moveStop,
     updateStopNote,
     updateStopAddress,
     setReturnToOrigin,
@@ -408,6 +576,9 @@ export function useRouteStore() {
     markStopDelivered,
     markStopPending,
     bringStopToTop,
+    skipStopForLater,
+    unskipStopToTop,
+    importSharedRoute,
     startNewRoute,
   };
 }

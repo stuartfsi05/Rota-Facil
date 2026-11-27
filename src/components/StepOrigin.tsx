@@ -10,6 +10,7 @@ import {
   LocateFixed,
   MapPin,
   Search,
+  X,
 } from "lucide-react";
 import { preserveHouseNumber } from "@/lib/addressUtils";
 import type {
@@ -39,6 +40,7 @@ export function StepOrigin({
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -49,6 +51,7 @@ export function StepOrigin({
     if (nextQuery.trim().length < 3) {
       setSuggestions([]);
       setSearchError(null);
+      setHasSearched(false);
     }
   }
 
@@ -77,13 +80,16 @@ export function StepOrigin({
             data.error || "Não foi possível buscar endereços agora."
           );
           setSuggestions([]);
+          setHasSearched(false);
         } else {
           setSuggestions(data.suggestions ?? []);
+          setHasSearched(true);
         }
       } catch (err) {
         if ((err as Error)?.name !== "AbortError") {
           setSearchError("Sem conexão para buscar sugestões no momento.");
           setSuggestions([]);
+          setHasSearched(false);
         }
       } finally {
         setIsSearching(false);
@@ -122,10 +128,8 @@ export function StepOrigin({
 
           if (res.ok && data.label) {
             onSelectOrigin({ lat, lon, label: data.label }, saveAsDefault);
-            setQuery("");
-            setSuggestions([]);
+            handleQueryChange("");
           } else {
-            // Mesmo se a tradução do nome da rua falhar, a coordenada do GPS já funciona para ordenar!
             onSelectOrigin(
               { lat, lon, label: "Minha localização atual (GPS)" },
               saveAsDefault
@@ -175,8 +179,7 @@ export function StepOrigin({
       },
       saveAsDefault
     );
-    setQuery("");
-    setSuggestions([]);
+    handleQueryChange("");
     setGpsError(null);
   }
 
@@ -185,33 +188,40 @@ export function StepOrigin({
     onToggleSaveCurrentOrigin(checked);
   }
 
+  const showEmptySearch =
+    hasSearched &&
+    !isSearching &&
+    !searchError &&
+    suggestions.length === 0 &&
+    query.trim().length >= 3;
+
   return (
     <section aria-labelledby="step-origin-title" className="space-y-4">
       <div>
         <h1
           id="step-origin-title"
-          className="text-2xl font-extrabold tracking-tight text-slate-900"
+          className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50"
         >
           De onde você vai sair?
         </h1>
-        <p className="mt-1 text-base text-slate-600">
+        <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
           Informe seu ponto de partida para colocarmos a entrega mais perto no
           começo.
         </p>
       </div>
 
       {savedOrigin && (
-        <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4 shadow-sm">
+        <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4 shadow-sm dark:border-emerald-800 dark:bg-emerald-950/50">
           <div className="flex items-start gap-2.5">
             <BookmarkCheck
-              className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700"
+              className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700 dark:text-emerald-400"
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold uppercase tracking-wide text-emerald-800">
+              <p className="text-sm font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
                 Ponto de saída salvo
               </p>
-              <p className="mt-0.5 text-base font-bold text-slate-900">
+              <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-50">
                 Sair de: {savedOrigin.label}
               </p>
             </div>
@@ -251,20 +261,20 @@ export function StepOrigin({
       {gpsError && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-base text-amber-950"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-base text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
         >
           <AlertTriangle
-            className="mt-0.5 h-5 w-5 shrink-0 text-amber-600"
+            className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400"
             aria-hidden="true"
           />
           <span>{gpsError}</span>
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <label
           htmlFor="origin-search-input"
-          className="block text-base font-bold text-slate-900"
+          className="block text-base font-bold text-slate-900 dark:text-slate-50"
         >
           Ou digite seu endereço de saída
         </label>
@@ -278,25 +288,65 @@ export function StepOrigin({
             type="text"
             value={query}
             onChange={(e) => handleQueryChange(e.target.value)}
-            placeholder="Ex: Rua das Flores, 100 - Centro"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && suggestions.length > 0) {
+                e.preventDefault();
+                handlePickSuggestion(suggestions[0]);
+              }
+            }}
+            aria-describedby="origin-search-hint"
+            placeholder="Ex: Rua das Flores, 100"
             autoComplete="off"
-            className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 pl-11 pr-10 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+            className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 pl-11 pr-12 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
           />
-          {isSearching && (
+          {isSearching ? (
             <Loader2
-              className="absolute right-3.5 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-emerald-600"
+              className="absolute right-3.5 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-emerald-600 dark:text-emerald-400"
               aria-hidden="true"
             />
-          )}
+          ) : query.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => handleQueryChange("")}
+              aria-label="Limpar endereço digitado"
+              className="absolute right-1.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 active:scale-[0.95] dark:text-slate-300 dark:hover:bg-slate-700"
+            >
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
+        <p
+          id="origin-search-hint"
+          className="mt-1.5 text-xs text-slate-500 dark:text-slate-400"
+        >
+          Digite pelo menos 3 letras (ex.: rua e cidade) e escolha uma opção.
+        </p>
 
         {searchError && (
-          <p className="mt-2 text-sm font-medium text-red-600">{searchError}</p>
+          <p
+            role="alert"
+            className="mt-2 text-sm font-medium text-red-600 dark:text-red-400"
+          >
+            {searchError}
+          </p>
+        )}
+
+        {showEmptySearch && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+          >
+            <p className="font-bold">Nenhum endereço encontrado</p>
+            <p className="mt-0.5">
+              Tente escrever o nome da rua completo junto com a cidade.
+            </p>
+          </div>
         )}
 
         {suggestions.length > 0 && (
           <div className="mt-3 space-y-2">
-            <p className="text-sm font-bold text-emerald-800">
+            <p className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
               Toque em uma das opções abaixo para confirmar:
             </p>
             <ul className="space-y-2" role="listbox" aria-label="Sugestões de endereço">
@@ -305,10 +355,10 @@ export function StepOrigin({
                   <button
                     type="button"
                     onClick={() => handlePickSuggestion(item)}
-                    className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-base font-semibold text-slate-900 transition hover:border-emerald-500 hover:bg-emerald-50 active:scale-[0.98]"
+                    className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-base font-semibold text-slate-900 transition hover:border-emerald-500 hover:bg-emerald-50 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-emerald-500 dark:hover:bg-emerald-950/60"
                   >
                     <MapPin
-                      className="h-5 w-5 shrink-0 text-emerald-600"
+                      className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400"
                       aria-hidden="true"
                     />
                     <span>{item.label}</span>
@@ -319,41 +369,47 @@ export function StepOrigin({
           </div>
         )}
 
-        <label className="mt-4 flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
+        <label className="mt-4 flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
           <input
             type="checkbox"
             checked={saveAsDefault}
             onChange={(e) => handleCheckboxChange(e.target.checked)}
             className="h-5 w-5 rounded border-slate-400 text-emerald-600 accent-emerald-600"
           />
-          <span className="text-base font-semibold text-slate-800">
+          <span className="text-base font-semibold text-slate-800 dark:text-slate-100">
             Salvar como meu ponto de saída padrão
           </span>
         </label>
       </div>
 
       {origin && (
-        <div className="flex items-start gap-3 rounded-2xl border-2 border-emerald-500 bg-white p-4 shadow-sm">
+        <div className="flex items-start gap-3 rounded-2xl border-2 border-emerald-500 bg-white p-4 shadow-sm dark:bg-slate-900">
           <CheckCircle2
-            className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600"
+            className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600 dark:text-emerald-400"
             aria-hidden="true"
           />
           <div className="min-w-0">
-            <p className="text-sm font-bold uppercase tracking-wide text-emerald-700">
+            <p className="text-sm font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
               Saída selecionada
             </p>
-            <p className="mt-0.5 text-lg font-bold text-slate-900">
+            <p className="mt-0.5 text-lg font-bold text-slate-900 dark:text-slate-50">
               {origin.label}
             </p>
           </div>
         </div>
       )}
 
+      {!origin && query.trim().length > 0 && (
+        <p className="px-1 text-center text-sm font-semibold text-amber-800 dark:text-amber-300">
+          Para continuar, toque em uma das sugestões da lista acima ou use o GPS.
+        </p>
+      )}
+
       <button
         type="button"
         disabled={!origin}
         onClick={onContinue}
-        className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-lg font-extrabold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+        className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-lg font-extrabold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
       >
         <span>Continuar para Entregas</span>
         <ArrowRight className="h-6 w-6" aria-hidden="true" />

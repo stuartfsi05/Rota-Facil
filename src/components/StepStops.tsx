@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
+  ArrowDown,
+  ArrowUp,
   ClipboardPaste,
+  Clock,
+  Info,
   Loader2,
   MapPin,
   Mic,
@@ -11,9 +15,22 @@ import {
   PackageCheck,
   Route as RouteIcon,
   Trash2,
+  X,
 } from "lucide-react";
 import { BatchPasteModal } from "@/components/BatchPasteModal";
-import { extractHouseNumber, preserveHouseNumber } from "@/lib/addressUtils";
+import {
+  extractHouseNumber,
+  isDuplicateStop,
+  preserveHouseNumber,
+  splitAddressAndNote,
+} from "@/lib/addressUtils";
+import {
+  getCachedAutocomplete,
+  getMatchingRecentStops,
+  recordRecentStop,
+  setCachedAutocomplete,
+} from "@/lib/geocodeCache";
+import { resolveEffectiveStartPoint } from "@/lib/reoptimizeHelper";
 import type {
   AddressSuggestion,
   AutocompleteResponse,
@@ -31,6 +48,8 @@ interface StepStopsProps {
   onAddStop: (stop: Omit<RouteStop, "sequenceNumber">) => void;
   onAddStopsBatch: (stops: Array<Omit<RouteStop, "sequenceNumber">>) => void;
   onRemoveStop: (id: string) => void;
+  onRestoreStop: (stop: RouteStop, index: number) => void;
+  onMoveStop: (id: string, direction: "up" | "down") => void;
   onUpdateStopNote: (id: string, note: string) => void;
   onUpdateStopAddress: (id: string, formatted: string, rawInput?: string) => void;
   onToggleReturnToOrigin: (value: boolean) => void;
@@ -96,6 +115,8 @@ export function StepStops({
   onAddStop,
   onAddStopsBatch,
   onRemoveStop,
+  onRestoreStop,
+  onMoveStop,
   onUpdateStopNote,
   onUpdateStopAddress,
   onToggleReturnToOrigin,
@@ -104,7 +125,9 @@ export function StepStops({
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<AddressSuggestion[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
   const speechSupported = useSpeechSupported();
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -114,9 +137,22 @@ export function StepStops({
   const [missingNumberDrafts, setMissingNumberDrafts] = useState<
     Record<string, string>
   >({});
+  const [removedStopToast, setRemovedStopToast] = useState<{
+    stop: RouteStop;
+    index: number;
+  } | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+
+  const matchingRecents = useMemo(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return [];
+    return getMatchingRecentStops(trimmed).filter(
+      (rec) => !isDuplicateStop(stops, rec)
+    );
+  }, [query, stops]);
 
   useEffect(() => {
     return () => {
@@ -125,14 +161,19 @@ export function StepStops({
       } catch {
         // Ignora erro ao encerrar reconhecimento
       }
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
     };
   }, []);
 
   function handleQueryChange(nextQuery: string) {
     setQuery(nextQuery);
+    setDuplicateNotice(null);
     if (nextQuery.trim().length < 3) {
       setSuggestions([]);
       setSearchError(null);
+      setHasSearched(false);
     }
   }
 
@@ -142,13 +183,26 @@ export function StepStops({
       return;
     }
 
+    const { cleanAddress } = splitAddressAndNote(trimmed);
+    const searchQuery = cleanAddress.length >= 3 ? cleanAddress : trimmed;
+
+    const cached = getCachedAutocomplete(searchQuery, origin);
+    if (cached) {
+      const timer = window.setTimeout(() => {
+        setSuggestions(cached);
+        setSearchError(null);
+        setHasSearched(true);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsSearching(true);
       setSearchError(null);
       try {
         const params = new URLSearchParams({
-          text: trimmed,
+          text: searchQuery,
           lat: String(origin.lat),
           lon: String(origin.lon),
         });
@@ -161,13 +215,20 @@ export function StepStops({
             data.error || "Não foi possível buscar endereços agora."
           );
           setSuggestions([]);
+          setHasSearched(false);
         } else {
-          setSuggestions(data.suggestions ?? []);
+          const list = data.suggestions ?? [];
+          setSuggestions(list);
+          setHasSearched(true);
+          if (list.length > 0) {
+            setCachedAutocomplete(searchQuery, origin, list);
+          }
         }
       } catch (err) {
         if ((err as Error)?.name !== "AbortError") {
-          setSearchError("Sem internet para buscar sugestões agora.");
+          setSearchError("Sem internet para buscar sugestões no momento.");
           setSuggestions([]);
+          setHasSearched(false);
         }
       } finally {
         setIsSearching(false);
@@ -178,7 +239,7 @@ export function StepStops({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, origin.lat, origin.lon]);
+  }, [query, origin]);
 
   function handleVoiceToggle() {
     if (isListening) {
@@ -203,7 +264,7 @@ export function StepStops({
     recognition.onresult = (event) => {
       const transcript = event.results?.[0]?.[0]?.transcript?.trim();
       if (transcript) {
-        setQuery(transcript);
+        handleQueryChange(transcript);
       }
     };
     recognition.onerror = () => {
@@ -227,25 +288,85 @@ export function StepStops({
   }
 
   function handleSelectSuggestion(item: AddressSuggestion) {
+    const { cleanAddress, extractedNote } = splitAddressAndNote(query);
     const finalFormatted = preserveHouseNumber(
-      query,
+      cleanAddress || query,
       item.label,
       item.housenumber,
       item.street
     );
+    const userHadNum = Boolean(
+      extractHouseNumber(cleanAddress || query, item.street)
+    );
+    const approximatePosition = userHadNum && !item.housenumber;
 
-    onAddStop({
+    if (
+      isDuplicateStop(stops, {
+        formatted: finalFormatted,
+        lat: item.lat,
+        lon: item.lon,
+      })
+    ) {
+      setDuplicateNotice("Esse endereço já está na sua lista.");
+      handleQueryChange("");
+      return;
+    }
+
+    const newStop = {
       id: generateId(),
-      rawInput: query.trim() || finalFormatted,
+      rawInput: cleanAddress || query.trim() || finalFormatted,
       formatted: finalFormatted,
       lat: item.lat,
       lon: item.lon,
-    });
+      note: extractedNote,
+      approximatePosition,
+    };
 
-    setQuery("");
-    setSuggestions([]);
-    setSearchError(null);
+    onAddStop(newStop);
+    recordRecentStop(newStop);
+    handleQueryChange("");
     setOptimizeError(null);
+  }
+
+  function handlePickRecent(recent: (typeof matchingRecents)[number]) {
+    if (isDuplicateStop(stops, recent)) {
+      setDuplicateNotice("Esse endereço já está na sua lista.");
+      handleQueryChange("");
+      return;
+    }
+    onAddStop({
+      id: generateId(),
+      rawInput: recent.rawInput,
+      formatted: recent.formatted,
+      lat: recent.lat,
+      lon: recent.lon,
+      approximatePosition: recent.approximatePosition,
+    });
+    handleQueryChange("");
+    setOptimizeError(null);
+  }
+
+  function handleRemoveWithUndo(stop: RouteStop, index: number) {
+    onRemoveStop(stop.id);
+    setRemovedStopToast({ stop, index });
+
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    undoTimerRef.current = window.setTimeout(() => {
+      setRemovedStopToast(null);
+      undoTimerRef.current = null;
+    }, 5000);
+  }
+
+  function handleUndoRemove() {
+    if (!removedStopToast) return;
+    onRestoreStop(removedStopToast.stop, removedStopToast.index);
+    setRemovedStopToast(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
   }
 
   function handleApplyHouseNumber(stop: RouteStop) {
@@ -273,12 +394,16 @@ export function StepStops({
     setOptimizeError(null);
 
     try {
+      const { startPoint, returnDestination } =
+        await resolveEffectiveStartPoint(origin, stops);
+
       const res = await fetch("/api/optimize-route", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          origin,
+          origin: startPoint,
           returnToOrigin,
+          returnDestination,
           stops: stopsToOptimize,
         }),
       });
@@ -308,22 +433,29 @@ export function StepStops({
 
   const totalCount = stops.length;
   const stopsLabel = totalCount === 1 ? "1 parada" : `${totalCount} paradas`;
+  const showEmptySearch =
+    hasSearched &&
+    !isSearching &&
+    !searchError &&
+    suggestions.length === 0 &&
+    matchingRecents.length === 0 &&
+    query.trim().length >= 3;
 
   return (
     <section aria-labelledby="step-stops-title" className="space-y-4 pb-36">
-      <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
+      <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="min-w-0">
-          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             Saindo de
           </p>
-          <p className="truncate text-sm font-bold text-slate-900">
+          <p className="truncate text-sm font-bold text-slate-900 dark:text-slate-50">
             {origin.label}
           </p>
         </div>
         <button
           type="button"
           onClick={onChangeOriginClick}
-          className="min-h-[44px] shrink-0 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-800 active:scale-[0.98]"
+          className="min-h-[44px] shrink-0 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-bold text-slate-800 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
         >
           Trocar
         </button>
@@ -332,19 +464,19 @@ export function StepStops({
       <div>
         <h1
           id="step-stops-title"
-          className="text-2xl font-extrabold tracking-tight text-slate-900"
+          className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50"
         >
           Quais são as entregas de hoje?
         </h1>
-        <p className="mt-1 text-base text-slate-600">
+        <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
           Digite a rua com o número ou cole uma lista do WhatsApp.
         </p>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <label
           htmlFor="stop-search-input"
-          className="block text-base font-bold text-slate-900"
+          className="block text-base font-bold text-slate-900 dark:text-slate-50"
         >
           Adicionar entrega (1 por vez)
         </label>
@@ -357,16 +489,32 @@ export function StepStops({
               type="text"
               value={query}
               onChange={(e) => handleQueryChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && suggestions.length > 0) {
+                  e.preventDefault();
+                  handleSelectSuggestion(suggestions[0]);
+                }
+              }}
+              aria-describedby="stop-search-hint"
               placeholder="Digite a rua e o número..."
               autoComplete="off"
-              className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 px-3.5 pr-10 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+              className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 pl-3.5 pr-12 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
             />
-            {isSearching && (
+            {isSearching ? (
               <Loader2
-                className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-emerald-600"
+                className="absolute right-3 top-1/2 h-5 w-5 -translate-y-1/2 animate-spin text-emerald-600 dark:text-emerald-400"
                 aria-hidden="true"
               />
-            )}
+            ) : query.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => handleQueryChange("")}
+                aria-label="Limpar endereço digitado"
+                className="absolute right-1.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-800 active:scale-[0.95] dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
 
           {speechSupported && (
@@ -380,7 +528,7 @@ export function StepStops({
               className={`flex min-h-[56px] min-w-[56px] shrink-0 items-center justify-center rounded-2xl transition active:scale-[0.98] ${
                 isListening
                   ? "animate-pulse bg-red-600 text-white shadow-md"
-                  : "border-2 border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200"
+                  : "border-2 border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
               }`}
             >
               {isListening ? (
@@ -391,11 +539,17 @@ export function StepStops({
             </button>
           )}
         </div>
+        <p
+          id="stop-search-hint"
+          className="mt-1.5 text-xs text-slate-500 dark:text-slate-400"
+        >
+          Digite rua e número (ou CEP) e toque na opção correta para incluir.
+        </p>
 
         {isListening && (
           <div
             role="status"
-            className="mt-2.5 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-extrabold text-red-700"
+            className="mt-2.5 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-extrabold text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
           >
             <span className="h-2.5 w-2.5 animate-ping rounded-full bg-red-600" />
             Ouvindo... fale a rua e o número
@@ -403,16 +557,67 @@ export function StepStops({
         )}
 
         {voiceError && (
-          <p className="mt-2 text-sm font-medium text-amber-800">{voiceError}</p>
+          <p className="mt-2 text-sm font-medium text-amber-800 dark:text-amber-300">
+            {voiceError}
+          </p>
+        )}
+
+        {duplicateNotice && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+          >
+            {duplicateNotice}
+          </p>
         )}
 
         {searchError && (
-          <p className="mt-2 text-sm font-medium text-red-600">{searchError}</p>
+          <p
+            role="alert"
+            className="mt-2 text-sm font-medium text-red-600 dark:text-red-400"
+          >
+            {searchError}
+          </p>
+        )}
+
+        {matchingRecents.length > 0 && (
+          <div className="mt-3 space-y-1.5">
+            <p className="text-xs font-extrabold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Endereços recentes (toque rápido)
+            </p>
+            <div className="space-y-1.5">
+              {matchingRecents.map((rec) => (
+                <button
+                  key={rec.formatted}
+                  type="button"
+                  onClick={() => handlePickRecent(rec)}
+                  className="flex min-h-[48px] w-full items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-left text-sm font-bold text-emerald-950 active:scale-[0.98] dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                >
+                  <Clock className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <span className="truncate">{rec.formatted}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {showEmptySearch && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100"
+          >
+            <p className="font-bold">Nenhum endereço encontrado</p>
+            <p className="mt-0.5">
+              Tente escrever o nome da rua completo junto com a cidade.
+            </p>
+          </div>
         )}
 
         {suggestions.length > 0 && (
           <div className="mt-3 space-y-2">
-            <p className="text-sm font-bold text-emerald-800">
+            <p className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
               Toque no endereço certo para adicionar:
             </p>
             <ul
@@ -421,8 +626,9 @@ export function StepStops({
               aria-label="Sugestões de entrega"
             >
               {suggestions.map((item) => {
+                const { cleanAddress } = splitAddressAndNote(query);
                 const previewLabel = preserveHouseNumber(
-                  query,
+                  cleanAddress || query,
                   item.label,
                   item.housenumber,
                   item.street
@@ -432,10 +638,10 @@ export function StepStops({
                     <button
                       type="button"
                       onClick={() => handleSelectSuggestion(item)}
-                      className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-base font-semibold text-slate-900 transition hover:border-emerald-500 hover:bg-emerald-50 active:scale-[0.98]"
+                      className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-base font-semibold text-slate-900 transition hover:border-emerald-500 hover:bg-emerald-50 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:border-emerald-500 dark:hover:bg-emerald-950/60"
                     >
                       <MapPin
-                        className="h-5 w-5 shrink-0 text-emerald-600"
+                        className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400"
                         aria-hidden="true"
                       />
                       <span>{previewLabel}</span>
@@ -450,23 +656,23 @@ export function StepStops({
         <button
           type="button"
           onClick={() => setIsBatchModalOpen(true)}
-          className="mt-3 flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 text-base font-extrabold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98]"
+          className="mt-3 flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 text-base font-extrabold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
         >
-          <ClipboardPaste className="h-5 w-5 text-emerald-700" aria-hidden="true" />
+          <ClipboardPaste className="h-5 w-5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
           Colar vários do WhatsApp
         </button>
       </div>
 
       {stops.length === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-6 text-center">
+        <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-white p-6 text-center dark:border-slate-700 dark:bg-slate-900">
           <PackageCheck
-            className="mx-auto h-10 w-10 text-slate-400"
+            className="mx-auto h-10 w-10 text-slate-400 dark:text-slate-500"
             aria-hidden="true"
           />
-          <p className="mt-2 text-lg font-bold text-slate-800">
+          <p className="mt-2 text-lg font-bold text-slate-800 dark:text-slate-100">
             Nenhuma entrega adicionada ainda
           </p>
-          <p className="mt-1 text-base text-slate-600">
+          <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
             Digite um endereço lá em cima ou toque em{" "}
             <strong>Colar vários do WhatsApp</strong>.
           </p>
@@ -474,39 +680,70 @@ export function StepStops({
       ) : (
         <div className="space-y-3">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-base font-extrabold uppercase tracking-wide text-slate-700">
+            <h2 className="text-base font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-300">
               Lista de entregas ({totalCount})
             </h2>
           </div>
 
           {stops.map((stop, index) => {
             const hasHouseNum = Boolean(extractHouseNumber(stop.formatted));
+            const noteInputId = `stop-note-${stop.id}`;
             return (
               <div
                 key={stop.id}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <span className="inline-block rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-slate-700">
+                    <span className="inline-block rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
                       Entrega {index + 1}
                     </span>
-                    <p className="mt-1.5 text-lg font-bold leading-snug text-slate-900">
+                    <p className="mt-1.5 text-lg font-bold leading-snug text-slate-900 dark:text-slate-50">
                       {stop.formatted}
                     </p>
+                    {stop.approximatePosition && (
+                      <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Posição aproximada na via (nº exato garantido no GPS)
+                      </p>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveStop(stop.id)}
-                    aria-label={`Remover ${stop.formatted}`}
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition hover:bg-red-100 active:scale-[0.98]"
-                  >
-                    <Trash2 className="h-5 w-5" aria-hidden="true" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {totalCount > 1 && (
+                      <div className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          onClick={() => onMoveStop(stop.id, "up")}
+                          aria-label={`Subir ${stop.formatted}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 active:scale-[0.95] disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          <ArrowUp className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === totalCount - 1}
+                          onClick={() => onMoveStop(stop.id, "down")}
+                          aria-label={`Descer ${stop.formatted}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 active:scale-[0.95] disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                        >
+                          <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveWithUndo(stop, index)}
+                      aria-label={`Remover ${stop.formatted}`}
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition hover:bg-red-100 active:scale-[0.98] dark:border-red-900 dark:bg-red-950/60 dark:text-red-400 dark:hover:bg-red-950"
+                    >
+                      <Trash2 className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 {!hasHouseNum && (
-                  <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2">
+                  <div className="mt-2.5 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2 dark:border-amber-800 dark:bg-amber-950/50">
                     <input
                       type="text"
                       inputMode="numeric"
@@ -519,7 +756,7 @@ export function StepStops({
                       }
                       placeholder="Faltou o nº da casa?"
                       aria-label={`Número da casa para ${stop.formatted}`}
-                      className="min-h-[44px] flex-1 rounded-lg border border-amber-300 bg-white px-3 text-base text-slate-900 focus:border-emerald-600 focus:outline-none"
+                      className="min-h-[44px] flex-1 rounded-lg border border-amber-300 bg-white px-3 text-base text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-amber-700 dark:bg-slate-900 dark:text-slate-50"
                     />
                     <button
                       type="button"
@@ -531,13 +768,19 @@ export function StepStops({
                   </div>
                 )}
 
+                <label
+                  htmlFor={noteInputId}
+                  className="mt-3 block text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
+                >
+                  Observação (opcional)
+                </label>
                 <input
+                  id={noteInputId}
                   type="text"
                   value={stop.note ?? ""}
                   onChange={(e) => onUpdateStopNote(stop.id, e.target.value)}
                   placeholder="Ex: Casa azul, falar com Maria"
-                  aria-label={`Observação para ${stop.formatted}`}
-                  className="mt-3 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
                 />
               </div>
             );
@@ -545,7 +788,7 @@ export function StepStops({
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"
           role="switch"
@@ -553,13 +796,15 @@ export function StepStops({
           onClick={() => onToggleReturnToOrigin(!returnToOrigin)}
           className="flex min-h-[48px] w-full items-center justify-between gap-3 text-left"
         >
-          <span className="text-base font-bold text-slate-900">
+          <span className="text-base font-bold text-slate-900 dark:text-slate-50">
             Voltar para o ponto de saída no final
           </span>
           <span
             aria-hidden="true"
             className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full transition-colors ${
-              returnToOrigin ? "bg-emerald-600" : "bg-slate-300"
+              returnToOrigin
+                ? "bg-emerald-600"
+                : "bg-slate-300 dark:bg-slate-700"
             }`}
           >
             <span
@@ -571,12 +816,31 @@ export function StepStops({
         </button>
       </div>
 
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 backdrop-blur-sm">
+      {removedStopToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed inset-x-0 bottom-24 z-30 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl dark:border dark:border-slate-700 dark:bg-slate-800"
+        >
+          <p className="min-w-0 truncate text-sm font-semibold">
+            Entrega removida
+          </p>
+          <button
+            type="button"
+            onClick={handleUndoRemove}
+            className="min-h-[44px] shrink-0 rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
+          >
+            Desfazer
+          </button>
+        </div>
+      )}
+
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
         <div className="mx-auto max-w-md space-y-2">
           {optimizeError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-800"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm font-bold text-red-800 dark:border-red-900 dark:bg-red-950/60 dark:text-red-200"
             >
               <AlertCircle
                 className="mt-0.5 h-4 w-4 shrink-0"
@@ -590,7 +854,7 @@ export function StepStops({
             type="button"
             disabled={totalCount === 0 || isOptimizing}
             onClick={handleOptimizeRoute}
-            className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-md transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500"
+            className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-md transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
           >
             {isOptimizing ? (
               <>
@@ -610,10 +874,16 @@ export function StepStops({
       <BatchPasteModal
         isOpen={isBatchModalOpen}
         origin={origin}
+        existingStops={stops}
         onClose={() => setIsBatchModalOpen(false)}
-        onAddStops={onAddStopsBatch}
+        onAddStops={(batch) => {
+          for (const s of batch) {
+            recordRecentStop(s);
+          }
+          onAddStopsBatch(batch);
+        }}
         onUseMainSearch={(text) => {
-          setQuery(text);
+          handleQueryChange(text);
           window.setTimeout(() => searchInputRef.current?.focus(), 80);
         }}
       />

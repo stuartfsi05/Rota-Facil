@@ -4,6 +4,7 @@ import { GET as autocompleteGet } from "@/app/api/autocomplete/route";
 import { GET as reverseGeocodeGet } from "@/app/api/reverse-geocode/route";
 import { POST as geocodeBatchPost } from "@/app/api/geocode-batch/route";
 import { POST as optimizeRoutePost } from "@/app/api/optimize-route/route";
+import { resetRateLimitForTests } from "@/lib/rateLimit";
 
 describe("API Route Handlers", () => {
   const originalEnv = process.env.GEOAPIFY_API_KEY;
@@ -11,6 +12,7 @@ describe("API Route Handlers", () => {
 
   beforeEach(() => {
     process.env.GEOAPIFY_API_KEY = "test-secret-key";
+    resetRateLimitForTests();
   });
 
   afterEach(() => {
@@ -371,5 +373,173 @@ describe("API Route Handlers", () => {
       "perto",
       "longe",
     ]);
+  });
+
+  it("separa endereços longe (> 80km) em farAway e preserva observação em POST /api/geocode-batch", async () => {
+    global.fetch = vi
+      .fn()
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("Distante")) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  street: "Rua Distante",
+                  city: "Rio de Janeiro",
+                  state_code: "RJ",
+                  lat: -22.9068,
+                  lon: -43.1729,
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                street: "Rua Augusta",
+                suburb: "Consolação",
+                city: "São Paulo",
+                state_code: "SP",
+                lat: -23.5518,
+                lon: -46.6534,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }) as unknown as typeof fetch;
+
+    const req = new NextRequest("http://localhost:3000/api/geocode-batch", {
+      method: "POST",
+      body: JSON.stringify({
+        lines: [
+          "1 - Rua Augusta, 500 - Apto 12 (portão azul)",
+          "2 - Rua Distante, 10",
+        ],
+        biasLat: -23.5505,
+        biasLon: -46.6333,
+        originLabel: "Praça da Sé, São Paulo - SP",
+      }),
+    });
+
+    const res = await geocodeBatchPost(req);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.found).toHaveLength(1);
+    expect(body.found[0].note).toContain("Apto 12");
+    expect(body.found[0].note).toContain("portão azul");
+    expect(body.farAway).toHaveLength(1);
+    expect(body.farAway[0].distanceKm).toBeGreaterThan(80);
+  });
+
+  it("bloqueia excesso de chamadas com HTTP 429 e suporta returnDestination em optimize-route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          features: [
+            {
+              properties: {
+                distance: 4000,
+                time: 600,
+                actions: [
+                  { type: "job", job_index: 0, job_id: "s1" },
+                  { type: "job", job_index: 1, job_id: "s2" },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const req = new NextRequest("http://localhost:3000/api/optimize-route", {
+      method: "POST",
+      body: JSON.stringify({
+        origin: { lat: -23.58, lon: -46.66, label: "Rua Atual" },
+        returnToOrigin: true,
+        returnDestination: { lat: -23.55, lon: -46.63, label: "Depósito" },
+        stops: [
+          {
+            id: "s1",
+            rawInput: "Rua A, 10",
+            formatted: "Rua A, 10",
+            lat: -23.57,
+            lon: -46.65,
+          },
+          {
+            id: "s2",
+            rawInput: "Rua B, 20",
+            formatted: "Rua B, 20",
+            lat: -23.56,
+            lon: -46.64,
+          },
+        ],
+      }),
+    });
+
+    const res = await optimizeRoutePost(req);
+    expect(res.status).toBe(200);
+    const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(sent.agents[0].start_location).toEqual([-46.66, -23.58]);
+    expect(sent.agents[0].end_location).toEqual([-46.63, -23.55]);
+
+    for (let i = 0; i < 20; i += 1) {
+      await autocompleteGet(
+        new NextRequest("http://localhost:3000/api/autocomplete?text=ab", {
+          headers: { "x-forwarded-for": "198.51.100.9" },
+        })
+      );
+    }
+    for (let i = 0; i < 40; i += 1) {
+      await autocompleteGet(
+        new NextRequest("http://localhost:3000/api/autocomplete?text=ab", {
+          headers: { "x-forwarded-for": "198.51.100.9" },
+        })
+      );
+    }
+    const limitedRes = await autocompleteGet(
+      new NextRequest("http://localhost:3000/api/autocomplete?text=ab", {
+        headers: { "x-forwarded-for": "198.51.100.9" },
+      })
+    );
+    expect(limitedRes.status).toBe(429);
+
+    // Verifica proteção cross-site (403) e limite exato de 20/min em POST /api/geocode-batch
+    const crossSiteRes = await geocodeBatchPost(
+      new NextRequest("http://localhost:3000/api/geocode-batch", {
+        method: "POST",
+        headers: {
+          "sec-fetch-site": "cross-site",
+          "x-forwarded-for": "198.51.100.44",
+        },
+        body: JSON.stringify({ lines: ["Rua A, 10"] }),
+      })
+    );
+    expect(crossSiteRes.status).toBe(403);
+
+    for (let i = 0; i < 20; i += 1) {
+      const okBatch = await geocodeBatchPost(
+        new NextRequest("http://localhost:3000/api/geocode-batch", {
+          method: "POST",
+          headers: { "x-forwarded-for": "198.51.100.45" },
+          body: JSON.stringify({ lines: [] }),
+        })
+      );
+      expect(okBatch.status).toBe(400);
+    }
+    const blockedBatch = await geocodeBatchPost(
+      new NextRequest("http://localhost:3000/api/geocode-batch", {
+        method: "POST",
+        headers: { "x-forwarded-for": "198.51.100.45" },
+        body: JSON.stringify({ lines: [] }),
+      })
+    );
+    expect(blockedBatch.status).toBe(429);
   });
 });

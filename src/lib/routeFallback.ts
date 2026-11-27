@@ -35,7 +35,8 @@ export function haversineDistanceKm(a: Coordinates, b: Coordinates): number {
 function calculatePathHaversineKm(
   origin: Coordinates,
   stops: RouteStop[],
-  returnToOrigin: boolean
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
 ): number {
   if (stops.length === 0) return 0;
 
@@ -44,7 +45,10 @@ function calculatePathHaversineKm(
     total += haversineDistanceKm(stops[i], stops[i + 1]);
   }
   if (returnToOrigin) {
-    total += haversineDistanceKm(stops[stops.length - 1], origin);
+    total += haversineDistanceKm(
+      stops[stops.length - 1],
+      returnDestination ?? origin
+    );
   }
   return total;
 }
@@ -84,12 +88,13 @@ export function nearestNeighborOrder(
 
 /**
  * Refina o roteiro invertendo trechos (2-opt) sempre que isso diminuir a distância total.
- * Suporta tanto caminho aberto (returnToOrigin = false) quanto retorno à origem (true).
+ * Suporta tanto caminho aberto (returnToOrigin = false) quanto retorno à origem/destino final.
  */
 export function twoOptImprove(
   origin: Coordinates,
   initialOrder: RouteStop[],
-  returnToOrigin: boolean
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
 ): RouteStop[] {
   const n = initialOrder.length;
   if (n <= 2) return [...initialOrder];
@@ -98,6 +103,7 @@ export function twoOptImprove(
   const maxPasses = 50;
   let improved = true;
   let pass = 0;
+  const endTarget = returnDestination ?? origin;
 
   while (improved && pass < maxPasses) {
     improved = false;
@@ -110,7 +116,7 @@ export function twoOptImprove(
       for (let k = i + 1; k < n; k += 1) {
         const endSeg = route[k];
         const nextPoint: Coordinates | null =
-          k + 1 < n ? route[k + 1] : returnToOrigin ? origin : null;
+          k + 1 < n ? route[k + 1] : returnToOrigin ? endTarget : null;
 
         const currentEdges =
           haversineDistanceKm(prevPoint, startSeg) +
@@ -121,7 +127,6 @@ export function twoOptImprove(
           (nextPoint ? haversineDistanceKm(startSeg, nextPoint) : 0);
 
         if (swappedEdges + 1e-9 < currentEdges) {
-          // Inverte o sub-trecho [i..k]
           let left = i;
           let right = k;
           while (left < right) {
@@ -146,7 +151,8 @@ export function twoOptImprove(
 export function estimateRoadMetrics(
   origin: Coordinates,
   orderedStops: RouteStop[],
-  returnToOrigin: boolean
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
 ): { totalDistanceKm: number; totalTimeMin: number } {
   if (orderedStops.length === 0) {
     return { totalDistanceKm: 0, totalTimeMin: 0 };
@@ -155,7 +161,8 @@ export function estimateRoadMetrics(
   const straightKm = calculatePathHaversineKm(
     origin,
     orderedStops,
-    returnToOrigin
+    returnToOrigin,
+    returnDestination
   );
   const roadKm = Math.max(
     0.1,
@@ -174,12 +181,12 @@ export function estimateRoadMetrics(
 
 /**
  * Algoritmo de contingência local (Vizinho Mais Próximo + melhoria 2-opt com Haversine).
- * Garante funcionamento contínuo mesmo quando a API externa falhar ou atingir o limite diário.
  */
 export function optimizeLocally(
   origin: OriginPoint,
   stops: RouteStop[],
-  returnToOrigin: boolean
+  returnToOrigin: boolean,
+  returnDestination?: OriginPoint
 ): OptimizeRouteResponse {
   if (stops.length === 0) {
     return {
@@ -191,7 +198,12 @@ export function optimizeLocally(
   }
 
   const initial = nearestNeighborOrder(origin, stops);
-  const improved = twoOptImprove(origin, initial, returnToOrigin);
+  const improved = twoOptImprove(
+    origin,
+    initial,
+    returnToOrigin,
+    returnDestination
+  );
   const orderedStops = improved.map((stop, idx) => ({
     ...stop,
     sequenceNumber: idx + 1,
@@ -200,7 +212,8 @@ export function optimizeLocally(
   const { totalDistanceKm, totalTimeMin } = estimateRoadMetrics(
     origin,
     orderedStops,
-    returnToOrigin
+    returnToOrigin,
+    returnDestination
   );
 
   return {

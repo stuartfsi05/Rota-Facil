@@ -1,8 +1,15 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @layer base {
   html {
     -webkit-tap-highlight-color: transparent;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   body {
@@ -12,10 +19,23 @@
     line-height: 1.5;
   }
 
+  html.dark body {
+    background-color: #020617;
+    color: #f8fafc;
+  }
+
   button,
   a,
   input,
   textarea {
     touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 3px solid #10b981;
+    outline-offset: 2px;
   }
 }
