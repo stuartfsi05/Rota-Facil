@@ -27,13 +27,16 @@ import {
   getNavigationDestinationText,
 } from "@/lib/addressUtils";
 import { resolveEffectiveStartPoint } from "@/lib/reoptimizeHelper";
+import { estimateRoadMetrics } from "@/lib/routeFallback";
 import {
   buildWhatsAppRouteMessage,
   encodeShareableRoute,
 } from "@/lib/routeShare";
+import { BADGE, BTN, SURFACE, TEXT } from "@/lib/uiTokens";
 import type {
   GpsApp,
   OptimizeRouteResponse,
+  OrderMode,
   OriginPoint,
   RouteStop,
   RouteSummary,
@@ -43,6 +46,7 @@ interface StepDeliveryProps {
   origin: OriginPoint;
   stops: RouteStop[];
   gpsPreference: GpsApp;
+  orderMode: OrderMode;
   returnToOrigin: boolean;
   routeSummary: RouteSummary;
   needsReoptimization: boolean;
@@ -60,6 +64,7 @@ export function StepDelivery({
   origin,
   stops,
   gpsPreference,
+  orderMode,
   returnToOrigin,
   routeSummary,
   needsReoptimization,
@@ -112,7 +117,8 @@ export function StepDelivery({
   const nextStops = pendingStops.slice(1);
   const gpsButtonLabel =
     gpsPreference === "waze" ? "ABRIR NO WAZE" : "ABRIR NO GOOGLE MAPS";
-  const gpsShortName = gpsPreference === "waze" ? "Waze" : "Google Maps";
+  const gpsShortName = gpsPreference === "waze" ? "Waze" : "Maps";
+  const gpsFullName = gpsPreference === "waze" ? "Waze" : "Google Maps";
 
   const formattedDistance = routeSummary.totalDistanceKm.toLocaleString(
     "pt-BR",
@@ -241,6 +247,25 @@ export function StepDelivery({
       const { startPoint, returnDestination } =
         await resolveEffectiveStartPoint(origin, stops);
 
+      if (orderMode === "manual" && pendingStops.length > 1) {
+        const manualOrdered = pendingStops.map((s, idx) => ({
+          ...s,
+          sequenceNumber: idx + 1,
+        }));
+        const metrics = estimateRoadMetrics(
+          startPoint,
+          manualOrdered,
+          returnToOrigin,
+          returnDestination
+        );
+        onReoptimized(manualOrdered, {
+          totalDistanceKm: metrics.totalDistanceKm,
+          totalTimeMin: metrics.totalTimeMin,
+          usedFallback: false,
+        });
+        return;
+      }
+
       const res = await fetch("/api/optimize-route", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -272,12 +297,9 @@ export function StepDelivery({
 
   return (
     <section aria-labelledby="step-delivery-title" className="space-y-4 pb-24">
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className={SURFACE.card}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1
-            id="step-delivery-title"
-            className="text-lg font-extrabold text-slate-900 dark:text-slate-50"
-          >
+          <h1 id="step-delivery-title" className={TEXT.sectionTitle}>
             {pendingStops.length > 0
               ? `Faltam ${pendingStops.length} de ${totalStops} ${
                   totalStops === 1 ? "entrega" : "entregas"
@@ -325,7 +347,9 @@ export function StepDelivery({
                 Você alterou a lista ou o ponto de saída.
               </p>
               <p className="text-xs">
-                Atualize para colocar as entregas na menor ordem novamente.
+                {orderMode === "manual"
+                  ? "Atualize para recalcular a distância da sua ordem manual."
+                  : "Atualize para colocar as entregas na menor ordem novamente."}
               </p>
             </div>
           </div>
@@ -343,12 +367,14 @@ export function StepDelivery({
             {isReoptimizing ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Atualizando ordem...
+                Atualizando...
               </>
             ) : (
               <>
                 <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                Atualizar ordem da rota
+                {orderMode === "manual"
+                  ? "Atualizar rota manual"
+                  : "Atualizar ordem da rota"}
               </>
             )}
           </button>
@@ -363,16 +389,14 @@ export function StepDelivery({
                 PARADA {completedCount + 1}
               </span>
               {activeStop.skippedCount && activeStop.skippedCount > 0 ? (
-                <span className="inline-flex items-center rounded-xl bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
-                  2ª tentativa
-                </span>
+                <span className={BADGE.warning}>2ª tentativa</span>
               ) : null}
             </div>
             <button
               type="button"
               onClick={() => handleCopyAddress(activeStop)}
               aria-label="Copiar endereço desta parada"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              className={BTN.tertiary}
             >
               {copiedId === activeStop.id ? (
                 <>
@@ -396,17 +420,22 @@ export function StepDelivery({
           </p>
 
           {activeStop.note && activeStop.note.trim().length > 0 && (
-            <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-base font-semibold text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
-              Observação: {activeStop.note}
+            <div className="mt-3 flex items-start gap-2.5 rounded-2xl border-2 border-amber-400 bg-amber-100 px-3.5 py-3 text-base font-bold text-amber-950 dark:border-amber-500 dark:bg-amber-950/80 dark:text-amber-100">
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 shrink-0 text-amber-700 dark:text-amber-300"
+                aria-hidden="true"
+              />
+              <span>Atenção: {activeStop.note}</span>
             </div>
           )}
 
-          <div className="mt-5 flex flex-col gap-3">
+          {/* gap-4 para evitar toques acidentais com o celular no suporte */}
+          <div className="mt-5 flex flex-col gap-4">
             <a
               href={buildGpsDeepLink(activeStop, gpsPreference)}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex min-h-[60px] w-full items-center justify-center gap-2.5 rounded-2xl bg-blue-600 px-4 text-lg font-extrabold text-white shadow-sm transition hover:bg-blue-700 active:scale-[0.98]"
+              className={BTN.heroBlue}
             >
               <Navigation className="h-6 w-6 shrink-0" aria-hidden="true" />
               <span>{gpsButtonLabel}</span>
@@ -415,10 +444,10 @@ export function StepDelivery({
             <button
               type="button"
               onClick={() => handleDeliver(activeStop)}
-              className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.98]"
+              className={BTN.heroEmerald}
             >
               <Check className="h-6 w-6 shrink-0" aria-hidden="true" />
-              <span>JÁ ENTREGUEI ✓</span>
+              <span>JÁ ENTREGUEI</span>
             </button>
           </div>
 
@@ -426,7 +455,7 @@ export function StepDelivery({
             <button
               type="button"
               onClick={() => handleSkip(activeStop)}
-              className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-bold text-slate-700 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              className={`mt-3.5 min-h-[44px] w-full ${BTN.tertiary}`}
             >
               <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
               Cliente ausente? Pular para o final
@@ -451,17 +480,17 @@ export function StepDelivery({
                 href={buildOriginReturnDeepLink(origin, gpsPreference)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 px-4 text-base font-extrabold text-white shadow-sm active:scale-[0.98]"
+                className={BTN.primaryBlue}
               >
                 <Home className="h-5 w-5" aria-hidden="true" />
-                Voltar para saída no {gpsShortName}
+                Voltar para saída no {gpsFullName}
               </a>
             )}
 
             <button
               type="button"
               onClick={onStartNewRoute}
-              className="flex min-h-[60px] w-full items-center justify-center rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className={BTN.heroEmerald}
             >
               Começar nova rota
             </button>
@@ -476,27 +505,22 @@ export function StepDelivery({
           </h2>
 
           {nextStops.map((stop, idx) => (
-            <div
-              key={stop.id}
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-            >
+            <div key={stop.id} className={SURFACE.card}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-block rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    <span className={BADGE.pillNeutral}>
                       Parada {completedCount + idx + 2}
                     </span>
                     {stop.skippedCount && stop.skippedCount > 0 ? (
-                      <span className="inline-block rounded-lg bg-amber-100 px-2 py-0.5 text-xs font-extrabold text-amber-900 dark:bg-amber-950/70 dark:text-amber-200">
-                        2ª tentativa
-                      </span>
+                      <span className={BADGE.warning}>2ª tentativa</span>
                     ) : null}
                   </div>
                   <p className="mt-1.5 text-base font-bold leading-snug text-slate-900 dark:text-slate-50">
                     {stop.formatted}
                   </p>
                   {stop.note && stop.note.trim().length > 0 && (
-                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                    <p className="mt-1 text-sm font-semibold text-amber-800 dark:text-amber-300">
                       Obs.: {stop.note}
                     </p>
                   )}
@@ -511,7 +535,7 @@ export function StepDelivery({
                   className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-blue-50 px-3 text-sm font-extrabold text-blue-700 transition hover:bg-blue-100 active:scale-[0.98] dark:bg-blue-950/70 dark:text-blue-300 dark:hover:bg-blue-950"
                 >
                   <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  Abrir no GPS
+                  Abrir no {gpsShortName}
                 </a>
                 <button
                   type="button"
@@ -544,7 +568,7 @@ export function StepDelivery({
             className="flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-blue-50 px-3 text-sm font-extrabold text-blue-700 active:scale-[0.98] dark:bg-blue-950/70 dark:text-blue-300"
           >
             <Navigation className="h-4 w-4" aria-hidden="true" />
-            GPS
+            {gpsShortName}
           </a>
         </div>
       )}
@@ -583,14 +607,25 @@ export function StepDelivery({
                   <p className="text-base font-semibold text-slate-600 line-through dark:text-slate-400">
                     {stop.formatted}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => onMarkPending(stop.id)}
-                    className="flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 text-sm font-extrabold text-amber-950 active:scale-[0.98] dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
-                  >
-                    <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                    Voltar para pendente
-                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <a
+                      href={buildGpsDeepLink(stop, gpsPreference)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-blue-50 px-2 text-xs font-extrabold text-blue-700 active:scale-[0.98] sm:text-sm dark:bg-blue-950/70 dark:text-blue-300"
+                    >
+                      <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      Abrir no {gpsShortName}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => onMarkPending(stop.id)}
+                      className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-2 text-xs font-extrabold text-amber-950 active:scale-[0.98] sm:text-sm dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                    >
+                      <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      Voltar pendente
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -598,30 +633,33 @@ export function StepDelivery({
         </div>
       )}
 
-      <div className="flex flex-col gap-2.5 pt-2">
+      <div className="flex flex-col gap-3 pt-2">
         {pendingStops.length > 0 && (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
               onClick={handleOpenWhatsAppShare}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3 text-sm font-extrabold text-emerald-900 active:scale-[0.98] dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+              className={BTN.secondaryCompact}
             >
-              <Share2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <Share2
+                className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
               Enviar rota no WhatsApp
             </button>
             <button
               type="button"
               onClick={handleCopyShareLink}
-              className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-3 text-sm font-bold text-slate-800 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              className={BTN.secondaryCompact}
             >
               {copiedRouteLink ? (
                 <>
-                  <Check className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <Check className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                   Link copiado!
                 </>
               ) : (
                 <>
-                  <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <Copy className="h-5 w-5 shrink-0 text-slate-600 dark:text-slate-300" aria-hidden="true" />
                   Copiar link da rota
                 </>
               )}
@@ -632,38 +670,36 @@ export function StepDelivery({
         <button
           type="button"
           onClick={onAddMoreStops}
-          className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-800 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          className={BTN.secondaryCompact}
         >
-          <PlusCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+          <PlusCircle className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
           Editar ou adicionar mais entregas
         </button>
 
         <button
           type="button"
           onClick={() => setConfirmClearOpen(true)}
-          className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-red-200 bg-white px-4 text-base font-bold text-red-600 active:scale-[0.98] dark:border-red-900 dark:bg-slate-900 dark:text-red-400"
+          className={BTN.destructiveOutline}
         >
-          <Trash2 className="h-5 w-5" aria-hidden="true" />
+          <Trash2 className="h-5 w-5 shrink-0" aria-hidden="true" />
           Nova Rota / Limpar Tudo
         </button>
       </div>
 
       {undoAction && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed inset-x-0 bottom-3 z-40 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl dark:border dark:border-slate-700 dark:bg-slate-800"
-        >
-          <p className="min-w-0 truncate text-sm font-semibold">
-            {undoAction.message}
-          </p>
-          <button
-            type="button"
-            onClick={handleUndo}
-            className="min-h-[44px] shrink-0 rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
-          >
-            Desfazer
-          </button>
+        <div className="fixed inset-x-0 bottom-3 z-40 px-3">
+          <div role="status" aria-live="polite" className={SURFACE.toast}>
+            <p className="min-w-0 truncate text-sm font-semibold">
+              {undoAction.message}
+            </p>
+            <button
+              type="button"
+              onClick={handleUndo}
+              className="min-h-[44px] shrink-0 rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
+            >
+              Desfazer
+            </button>
+          </div>
         </div>
       )}
 

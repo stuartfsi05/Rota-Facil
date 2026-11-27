@@ -17,6 +17,7 @@ import {
   isDuplicateStop,
   splitAddressAndNote,
 } from "@/lib/addressUtils";
+import { BADGE, BTN, INPUT, SURFACE, TEXT } from "@/lib/uiTokens";
 import { getCachedBatchItem, setCachedBatchItem } from "@/lib/geocodeCache";
 import type {
   GeocodeBatchFarItem,
@@ -320,25 +321,22 @@ export function BatchPasteModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="batch-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-3 sm:items-center"
+      className={SURFACE.modalOverlay}
       onClick={(event) => {
         if (event.target === event.currentTarget) handleCloseAndReset();
       }}
     >
-      <div className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className={`max-h-[92dvh] overflow-y-auto ${SURFACE.modalPanel}`}>
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+          <div className="flex items-center gap-3">
+            <div className={BADGE.modalIconEmerald}>
               <ClipboardPaste className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
-              <h2
-                id="batch-modal-title"
-                className="text-xl font-extrabold text-slate-900 dark:text-slate-50"
-              >
+              <h2 id="batch-modal-title" className={TEXT.modalTitle}>
                 Colar vários do WhatsApp
               </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
+              <p className={TEXT.modalSubtitle}>
                 Um endereço por linha (até {MAX_BATCH_LIMIT} por vez).
               </p>
             </div>
@@ -347,7 +345,7 @@ export function BatchPasteModal({
             type="button"
             onClick={handleCloseAndReset}
             aria-label="Fechar janela"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 text-slate-700 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className={BTN.modalClose}
           >
             <X className="h-6 w-6" aria-hidden="true" />
           </button>
@@ -362,11 +360,11 @@ export function BatchPasteModal({
           </label>
           <span
             aria-live="polite"
-            className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold ${
+            className={
               exceedsLimit
-                ? "bg-red-100 text-red-700 dark:bg-red-950/70 dark:text-red-300"
-                : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
-            }`}
+                ? "rounded-xl bg-red-100 px-2.5 py-1 text-xs font-extrabold text-red-700 dark:bg-red-950/70 dark:text-red-300"
+                : BADGE.pillNeutral
+            }
           >
             {detectedCount} de {MAX_BATCH_LIMIT} endereços
           </span>
@@ -382,7 +380,7 @@ export function BatchPasteModal({
           placeholder={
             "Exemplo:\n1 - Rua das Flores, 120 - Centro\n2 - Av. Brasil, 450 - Apto 12 (portão azul)"
           }
-          className="mt-2 w-full rounded-2xl border-2 border-slate-300 bg-slate-50 p-3.5 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
+          className={`mt-2 ${INPUT.textarea}`}
         />
         <p
           id="whatsapp-paste-hint"
@@ -550,7 +548,7 @@ export function BatchPasteModal({
                       );
                     }}
                     aria-label={`Corrigir endereço ${idx + 1}`}
-                    className="min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-base text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
+                    className={INPUT.field}
                   />
                   <div className="mt-2 flex gap-2">
                     <button
@@ -587,12 +585,12 @@ export function BatchPasteModal({
           </div>
         )}
 
-        <div className="mt-5 flex flex-col gap-2.5">
+        <div className="mt-5 flex flex-col gap-3">
           <button
             type="button"
             disabled={isLoading || exceedsLimit}
             onClick={handleProcessList}
-            className="flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-sm transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+            className={BTN.modalPrimaryEmerald}
           >
             {isLoading ? (
               <>
@@ -607,7 +605,7 @@ export function BatchPasteModal({
           <button
             type="button"
             onClick={handleCloseAndReset}
-            className="flex min-h-[48px] w-full items-center justify-center rounded-2xl border border-slate-300 bg-white px-4 text-base font-bold text-slate-700 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            className={BTN.secondaryCompact}
           >
             {addedCount !== null &&
             notFoundItems.length === 0 &&

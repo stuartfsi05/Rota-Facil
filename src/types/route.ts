@@ -40,10 +40,13 @@ export interface RouteSummary {
   usedFallback: boolean;
 }
 
+export type OrderMode = "auto" | "manual";
+
 export interface PersistedRouteState {
   currentStep: AppStep;
   gpsPreference: GpsApp;
   theme: ThemeMode;
+  orderMode?: OrderMode;
   savedOrigin: OriginPoint | null;
   origin: OriginPoint | null;
   stops: RouteStop[];

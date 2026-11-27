@@ -13,6 +13,7 @@ import {
   Mic,
   MicOff,
   PackageCheck,
+  Plus,
   Route as RouteIcon,
   Trash2,
   X,
@@ -24,6 +25,7 @@ import {
   preserveHouseNumber,
   splitAddressAndNote,
 } from "@/lib/addressUtils";
+import { BADGE, BTN, INPUT, SEGMENTED, SURFACE, TEXT } from "@/lib/uiTokens";
 import {
   getCachedAutocomplete,
   getMatchingRecentStops,
@@ -31,10 +33,12 @@ import {
   setCachedAutocomplete,
 } from "@/lib/geocodeCache";
 import { resolveEffectiveStartPoint } from "@/lib/reoptimizeHelper";
+import { estimateRoadMetrics } from "@/lib/routeFallback";
 import type {
   AddressSuggestion,
   AutocompleteResponse,
   OptimizeRouteResponse,
+  OrderMode,
   OriginPoint,
   RouteStop,
   RouteSummary,
@@ -43,8 +47,10 @@ import type {
 interface StepStopsProps {
   origin: OriginPoint;
   stops: RouteStop[];
+  orderMode: OrderMode;
   returnToOrigin: boolean;
   onChangeOriginClick: () => void;
+  onChangeOrderMode: (mode: OrderMode) => void;
   onAddStop: (stop: Omit<RouteStop, "sequenceNumber">) => void;
   onAddStopsBatch: (stops: Array<Omit<RouteStop, "sequenceNumber">>) => void;
   onRemoveStop: (id: string) => void;
@@ -110,8 +116,10 @@ function useSpeechSupported(): boolean {
 export function StepStops({
   origin,
   stops,
+  orderMode,
   returnToOrigin,
   onChangeOriginClick,
+  onChangeOrderMode,
   onAddStop,
   onAddStopsBatch,
   onRemoveStop,
@@ -137,6 +145,9 @@ export function StepStops({
   const [missingNumberDrafts, setMissingNumberDrafts] = useState<
     Record<string, string>
   >({});
+  const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>(
+    {}
+  );
   const [removedStopToast, setRemovedStopToast] = useState<{
     stop: RouteStop;
     index: number;
@@ -397,6 +408,25 @@ export function StepStops({
       const { startPoint, returnDestination } =
         await resolveEffectiveStartPoint(origin, stops);
 
+      if (orderMode === "manual" && stopsToOptimize.length > 1) {
+        const manualOrdered = stopsToOptimize.map((stop, idx) => ({
+          ...stop,
+          sequenceNumber: idx + 1,
+        }));
+        const metrics = estimateRoadMetrics(
+          startPoint,
+          manualOrdered,
+          returnToOrigin,
+          returnDestination
+        );
+        onRouteOptimized(manualOrdered, {
+          totalDistanceKm: metrics.totalDistanceKm,
+          totalTimeMin: metrics.totalTimeMin,
+          usedFallback: false,
+        });
+        return;
+      }
+
       const res = await fetch("/api/optimize-route", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -462,23 +492,20 @@ export function StepStops({
       </div>
 
       <div>
-        <h1
-          id="step-stops-title"
-          className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50"
-        >
+        <h1 id="step-stops-title" className={TEXT.screenTitle}>
           Quais são as entregas de hoje?
         </h1>
-        <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
+        <p className={TEXT.screenSubtitle}>
           Digite a rua com o número ou cole uma lista do WhatsApp.
         </p>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className={SURFACE.card}>
         <label
           htmlFor="stop-search-input"
           className="block text-base font-bold text-slate-900 dark:text-slate-50"
         >
-          Adicionar entrega (1 por vez)
+          Adicionar entregas
         </label>
 
         <div className="mt-2 flex items-center gap-2">
@@ -653,10 +680,18 @@ export function StepStops({
           </div>
         )}
 
+        <div className="my-3 flex items-center gap-3">
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            ou adicione vários de uma vez
+          </span>
+          <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+        </div>
+
         <button
           type="button"
           onClick={() => setIsBatchModalOpen(true)}
-          className="mt-3 flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 text-base font-extrabold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          className={BTN.secondary}
         >
           <ClipboardPaste className="h-5 w-5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
           Colar vários do WhatsApp
@@ -679,6 +714,44 @@ export function StepStops({
         </div>
       ) : (
         <div className="space-y-3">
+          {totalCount > 1 && (
+            <div className={SURFACE.cardCompact}>
+              <p className={`px-1 pb-1.5 ${TEXT.overline}`}>
+                Como ordenar suas entregas?
+              </p>
+              <div
+                role="group"
+                aria-label="Modo de ordenação das paradas"
+                className={SEGMENTED.track}
+              >
+                <button
+                  type="button"
+                  aria-pressed={orderMode === "auto"}
+                  onClick={() => onChangeOrderMode("auto")}
+                  className={`min-h-[42px] px-2 text-xs font-extrabold transition active:scale-[0.98] sm:text-sm ${
+                    orderMode === "auto"
+                      ? SEGMENTED.activeEmerald
+                      : SEGMENTED.inactive
+                  }`}
+                >
+                  Ordem automática
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={orderMode === "manual"}
+                  onClick={() => onChangeOrderMode("manual")}
+                  className={`min-h-[42px] px-2 text-xs font-extrabold transition active:scale-[0.98] sm:text-sm ${
+                    orderMode === "manual"
+                      ? SEGMENTED.activeEmerald
+                      : SEGMENTED.inactive
+                  }`}
+                >
+                  Manter minha ordem
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-between px-1">
             <h2 className="text-base font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-300">
               Lista de entregas ({totalCount})
@@ -688,14 +761,14 @@ export function StepStops({
           {stops.map((stop, index) => {
             const hasHouseNum = Boolean(extractHouseNumber(stop.formatted));
             const noteInputId = `stop-note-${stop.id}`;
+            const hasNoteText = Boolean(stop.note && stop.note.length > 0);
+            const showNoteField = hasNoteText || Boolean(expandedNotes[stop.id]);
+
             return (
-              <div
-                key={stop.id}
-                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-              >
+              <div key={stop.id} className={SURFACE.card}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
-                    <span className="inline-block rounded-lg bg-slate-100 px-2.5 py-0.5 text-xs font-extrabold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    <span className={`inline-block ${BADGE.pillNeutral}`}>
                       Entrega {index + 1}
                     </span>
                     <p className="mt-1.5 text-lg font-bold leading-snug text-slate-900 dark:text-slate-50">
@@ -708,15 +781,15 @@ export function StepStops({
                       </p>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {totalCount > 1 && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {orderMode === "manual" && totalCount > 1 && (
                       <div className="flex flex-col gap-1">
                         <button
                           type="button"
                           disabled={index === 0}
                           onClick={() => onMoveStop(stop.id, "up")}
                           aria-label={`Subir ${stop.formatted}`}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 active:scale-[0.95] disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          className={BTN.iconSquare}
                         >
                           <ArrowUp className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -725,7 +798,7 @@ export function StepStops({
                           disabled={index === totalCount - 1}
                           onClick={() => onMoveStop(stop.id, "down")}
                           aria-label={`Descer ${stop.formatted}`}
-                          className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 active:scale-[0.95] disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          className={BTN.iconSquare}
                         >
                           <ArrowDown className="h-4 w-4" aria-hidden="true" />
                         </button>
@@ -735,7 +808,7 @@ export function StepStops({
                       type="button"
                       onClick={() => handleRemoveWithUndo(stop, index)}
                       aria-label={`Remover ${stop.formatted}`}
-                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600 transition hover:bg-red-100 active:scale-[0.98] dark:border-red-900 dark:bg-red-950/60 dark:text-red-400 dark:hover:bg-red-950"
+                      className={BTN.destructiveIcon}
                     >
                       <Trash2 className="h-5 w-5" aria-hidden="true" />
                     </button>
@@ -768,20 +841,41 @@ export function StepStops({
                   </div>
                 )}
 
-                <label
-                  htmlFor={noteInputId}
-                  className="mt-3 block text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
-                >
-                  Observação (opcional)
-                </label>
-                <input
-                  id={noteInputId}
-                  type="text"
-                  value={stop.note ?? ""}
-                  onChange={(e) => onUpdateStopNote(stop.id, e.target.value)}
-                  placeholder="Ex: Casa azul, falar com Maria"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-base text-slate-800 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
-                />
+                {showNoteField ? (
+                  <div className="mt-3">
+                    <label
+                      htmlFor={noteInputId}
+                      className={`block ${TEXT.overline}`}
+                    >
+                      Observação (opcional)
+                    </label>
+                    <input
+                      id={noteInputId}
+                      type="text"
+                      value={stop.note ?? ""}
+                      onChange={(e) => onUpdateStopNote(stop.id, e.target.value)}
+                      placeholder="Ex: Casa azul, falar com Maria"
+                      className={`mt-1 ${INPUT.field}`}
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpandedNotes((prev) => ({
+                        ...prev,
+                        [stop.id]: true,
+                      }));
+                      window.setTimeout(() => {
+                        document.getElementById(noteInputId)?.focus();
+                      }, 40);
+                    }}
+                    className={`mt-2.5 ${BTN.tertiary}`}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    Adicionar observação
+                  </button>
+                )}
               </div>
             );
           })}
@@ -817,25 +911,23 @@ export function StepStops({
       </div>
 
       {removedStopToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed inset-x-0 bottom-24 z-30 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl dark:border dark:border-slate-700 dark:bg-slate-800"
-        >
-          <p className="min-w-0 truncate text-sm font-semibold">
-            Entrega removida
-          </p>
-          <button
-            type="button"
-            onClick={handleUndoRemove}
-            className="min-h-[44px] shrink-0 rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
-          >
-            Desfazer
-          </button>
+        <div className="fixed inset-x-0 bottom-24 z-30 px-3">
+          <div role="status" aria-live="polite" className={SURFACE.toast}>
+            <p className="min-w-0 truncate text-sm font-semibold">
+              Entrega removida
+            </p>
+            <button
+              type="button"
+              onClick={handleUndoRemove}
+              className="min-h-[44px] shrink-0 rounded-xl bg-amber-500 px-4 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
+            >
+              Desfazer
+            </button>
+          </div>
         </div>
       )}
 
-      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-200 bg-white/95 p-3 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 dark:shadow-[0_-8px_24px_rgba(0,0,0,0.45)]">
         <div className="mx-auto max-w-md space-y-2">
           {optimizeError && (
             <div
@@ -854,7 +946,7 @@ export function StepStops({
             type="button"
             disabled={totalCount === 0 || isOptimizing}
             onClick={handleOptimizeRoute}
-            className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-lg font-extrabold text-white shadow-md transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+            className={BTN.primaryEmerald}
           >
             {isOptimizing ? (
               <>
@@ -864,7 +956,11 @@ export function StepStops({
             ) : (
               <>
                 <RouteIcon className="h-6 w-6 shrink-0" aria-hidden="true" />
-                <span>MONTAR MEU ROTEIRO ({stopsLabel})</span>
+                <span>
+                  {orderMode === "manual" && totalCount > 1
+                    ? `USAR MINHA ORDEM (${stopsLabel})`
+                    : `MONTAR MEU ROTEIRO (${stopsLabel})`}
+                </span>
               </>
             )}
           </button>

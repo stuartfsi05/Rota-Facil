@@ -27,6 +27,63 @@ function normalizeForMatch(value: string): string {
     .trim();
 }
 
+const BRAZIL_STATE_TO_UF: Record<string, string> = {
+  acre: "AC",
+  alagoas: "AL",
+  amapa: "AP",
+  amazonas: "AM",
+  bahia: "BA",
+  ceara: "CE",
+  "distrito federal": "DF",
+  "espirito santo": "ES",
+  goias: "GO",
+  maranhao: "MA",
+  "mato grosso": "MT",
+  "mato grosso do sul": "MS",
+  "minas gerais": "MG",
+  para: "PA",
+  paraiba: "PB",
+  parana: "PR",
+  pernambuco: "PE",
+  piaui: "PI",
+  "rio de janeiro": "RJ",
+  "rio grande do norte": "RN",
+  "rio grande do sul": "RS",
+  rondonia: "RO",
+  roraima: "RR",
+  "santa catarina": "SC",
+  "sao paulo": "SP",
+  sergipe: "SE",
+  tocantins: "TO",
+};
+
+function resolveBrazilianUf(stateCodeRaw: string, stateRaw: string): string {
+  const code = stateCodeRaw.trim();
+  if (/^[a-zA-Z]{2}$/.test(code)) {
+    return code.toUpperCase();
+  }
+  const normalized = normalizeForMatch(stateRaw || code)
+    .replace(/^(?:estado\s+d[eo]\s+|state\s+of\s+)/i, "")
+    .trim();
+  return BRAZIL_STATE_TO_UF[normalized] ?? "";
+}
+
+function dedupeAdjacentCommaParts(raw: string): string {
+  const parts = raw
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const kept: string[] = [];
+  for (const part of parts) {
+    const prev = kept[kept.length - 1];
+    if (prev && normalizeForMatch(prev) === normalizeForMatch(part)) {
+      continue;
+    }
+    kept.push(part);
+  }
+  return kept.join(", ");
+}
+
 /**
  * Formata um resultado bruto da Geoapify (JSON ou GeoJSON Feature) em um objeto padronizado.
  */
@@ -71,20 +128,34 @@ export function formatGeoapifyItem(
     asString(props.municipality) ||
     asString(props.village) ||
     asString(props.county);
-  const stateCode = asString(props.state_code) || asString(props.state);
-  const formattedRaw = asString(props.formatted).replace(/,\s*Brasil$/i, "");
+  const uf = resolveBrazilianUf(
+    asString(props.state_code),
+    asString(props.state)
+  );
+  const formattedRaw = dedupeAdjacentCommaParts(
+    asString(props.formatted).replace(/,\s*Brasil$/i, "")
+  );
 
-  const streetPart =
+  let streetPart =
     street && housenumber
       ? `${street}, ${housenumber}`
       : street || asString(props.address_line1);
 
-  const cityWithState =
-    city && stateCode && stateCode.length <= 3
-      ? `${city} - ${stateCode.toUpperCase()}`
-      : city;
+  const normCity = normalizeForMatch(city);
+  const cleanSuburb =
+    suburb && normalizeForMatch(suburb) !== normCity ? suburb : "";
 
-  const locationPart = [suburb, cityWithState].filter(Boolean).join(", ");
+  if (
+    streetPart &&
+    ((normCity && normalizeForMatch(streetPart) === normCity) ||
+      (cleanSuburb &&
+        normalizeForMatch(streetPart) === normalizeForMatch(cleanSuburb)))
+  ) {
+    streetPart = "";
+  }
+
+  const cityWithState = city && uf ? `${city} - ${uf}` : city;
+  const locationPart = [cleanSuburb, cityWithState].filter(Boolean).join(", ");
 
   let label = formattedRaw;
   if (streetPart && locationPart) {
@@ -108,7 +179,7 @@ export function formatGeoapifyItem(
     label,
     street,
     housenumber,
-    suburb,
+    suburb: cleanSuburb,
     city,
     lat,
     lon,

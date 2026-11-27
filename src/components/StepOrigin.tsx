@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { preserveHouseNumber } from "@/lib/addressUtils";
+import { BTN, INPUT, SURFACE, TEXT } from "@/lib/uiTokens";
 import type {
   AddressSuggestion,
   AutocompleteResponse,
@@ -44,7 +45,14 @@ export function StepOrigin({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
-  const [saveAsDefault, setSaveAsDefault] = useState(Boolean(savedOrigin));
+
+  const isCurrentSaved = Boolean(
+    origin &&
+      savedOrigin &&
+      origin.label === savedOrigin.label &&
+      Math.abs(origin.lat - savedOrigin.lat) < 0.0001 &&
+      Math.abs(origin.lon - savedOrigin.lon) < 0.0001
+  );
 
   function handleQueryChange(nextQuery: string) {
     setQuery(nextQuery);
@@ -127,19 +135,21 @@ export function StepOrigin({
           const data = (await res.json()) as ReverseGeocodeResponse;
 
           if (res.ok && data.label) {
-            onSelectOrigin({ lat, lon, label: data.label }, saveAsDefault);
+            onSelectOrigin({ lat, lon, label: data.label });
             handleQueryChange("");
           } else {
-            onSelectOrigin(
-              { lat, lon, label: "Minha localização atual (GPS)" },
-              saveAsDefault
-            );
+            onSelectOrigin({
+              lat,
+              lon,
+              label: "Minha localização atual (GPS)",
+            });
           }
         } catch {
-          onSelectOrigin(
-            { lat, lon, label: "Minha localização atual (GPS)" },
-            saveAsDefault
-          );
+          onSelectOrigin({
+            lat,
+            lon,
+            label: "Minha localização atual (GPS)",
+          });
         } finally {
           setGpsLoading(false);
         }
@@ -171,21 +181,13 @@ export function StepOrigin({
       item.housenumber,
       item.street
     );
-    onSelectOrigin(
-      {
-        lat: item.lat,
-        lon: item.lon,
-        label: finalLabel,
-      },
-      saveAsDefault
-    );
+    onSelectOrigin({
+      lat: item.lat,
+      lon: item.lon,
+      label: finalLabel,
+    });
     handleQueryChange("");
     setGpsError(null);
-  }
-
-  function handleCheckboxChange(checked: boolean) {
-    setSaveAsDefault(checked);
-    onToggleSaveCurrentOrigin(checked);
   }
 
   const showEmptySearch =
@@ -198,27 +200,24 @@ export function StepOrigin({
   return (
     <section aria-labelledby="step-origin-title" className="space-y-4">
       <div>
-        <h1
-          id="step-origin-title"
-          className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50"
-        >
+        <h1 id="step-origin-title" className={TEXT.screenTitle}>
           De onde você vai sair?
         </h1>
-        <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
+        <p className={TEXT.screenSubtitle}>
           Informe seu ponto de partida para colocarmos a entrega mais perto no
           começo.
         </p>
       </div>
 
-      {savedOrigin && (
-        <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4 shadow-sm dark:border-emerald-800 dark:bg-emerald-950/50">
+      {savedOrigin && !isCurrentSaved && (
+        <div className={SURFACE.cardHighlightEmerald}>
           <div className="flex items-start gap-2.5">
             <BookmarkCheck
               className="mt-0.5 h-6 w-6 shrink-0 text-emerald-700 dark:text-emerald-400"
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
+              <p className="text-xs font-bold tracking-wide text-emerald-800 uppercase dark:text-emerald-300">
                 Ponto de saída salvo
               </p>
               <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-50">
@@ -228,22 +227,20 @@ export function StepOrigin({
           </div>
           <button
             type="button"
-            onClick={() => {
-              onUseSavedOrigin();
-              setSaveAsDefault(true);
-            }}
-            className="mt-3 flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-emerald-600 px-4 text-base font-extrabold text-white shadow-sm transition active:scale-[0.98]"
+            onClick={onUseSavedOrigin}
+            className={`mt-3 ${origin ? BTN.secondary : BTN.modalPrimaryEmerald}`}
           >
             Usar este
           </button>
         </div>
       )}
 
+      {/* Quando já existe saída selecionada, o GPS vira botão secundário para evitar competição visual com "Continuar" */}
       <button
         type="button"
         disabled={gpsLoading}
         onClick={handleUseGps}
-        className="flex min-h-[60px] w-full items-center justify-center gap-2.5 rounded-2xl bg-blue-600 px-4 py-3 text-lg font-extrabold text-white shadow-sm transition hover:bg-blue-700 active:scale-[0.98] disabled:opacity-70"
+        className={origin ? BTN.secondary : BTN.primaryBlue}
       >
         {gpsLoading ? (
           <>
@@ -252,7 +249,12 @@ export function StepOrigin({
           </>
         ) : (
           <>
-            <LocateFixed className="h-6 w-6 shrink-0" aria-hidden="true" />
+            <LocateFixed
+              className={`h-6 w-6 shrink-0 ${
+                origin ? "text-blue-600 dark:text-blue-400" : ""
+              }`}
+              aria-hidden="true"
+            />
             Usar onde estou agora (GPS)
           </>
         )}
@@ -271,7 +273,7 @@ export function StepOrigin({
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className={SURFACE.card}>
         <label
           htmlFor="origin-search-input"
           className="block text-base font-bold text-slate-900 dark:text-slate-50"
@@ -297,7 +299,7 @@ export function StepOrigin({
             aria-describedby="origin-search-hint"
             placeholder="Ex: Rua das Flores, 100"
             autoComplete="off"
-            className="min-h-[56px] w-full rounded-2xl border-2 border-slate-300 bg-slate-50 pl-11 pr-12 text-base text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 dark:placeholder:text-slate-400 dark:focus:border-emerald-500 dark:focus:bg-slate-800"
+            className={INPUT.search}
           />
           {isSearching ? (
             <Loader2
@@ -368,34 +370,36 @@ export function StepOrigin({
             </ul>
           </div>
         )}
-
-        <label className="mt-4 flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 dark:border-slate-700 dark:bg-slate-800">
-          <input
-            type="checkbox"
-            checked={saveAsDefault}
-            onChange={(e) => handleCheckboxChange(e.target.checked)}
-            className="h-5 w-5 rounded border-slate-400 text-emerald-600 accent-emerald-600"
-          />
-          <span className="text-base font-semibold text-slate-800 dark:text-slate-100">
-            Salvar como meu ponto de saída padrão
-          </span>
-        </label>
       </div>
 
       {origin && (
-        <div className="flex items-start gap-3 rounded-2xl border-2 border-emerald-500 bg-white p-4 shadow-sm dark:bg-slate-900">
-          <CheckCircle2
-            className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600 dark:text-emerald-400"
-            aria-hidden="true"
-          />
-          <div className="min-w-0">
-            <p className="text-sm font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
-              Saída selecionada
-            </p>
-            <p className="mt-0.5 text-lg font-bold text-slate-900 dark:text-slate-50">
-              {origin.label}
-            </p>
+        <div className="rounded-2xl border-2 border-emerald-500 bg-white p-4 shadow-sm dark:bg-slate-900">
+          <div className="flex items-start gap-3">
+            <CheckCircle2
+              className="mt-0.5 h-6 w-6 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
+                Saída selecionada
+              </p>
+              <p className="mt-0.5 text-lg font-bold text-slate-900 dark:text-slate-50">
+                {origin.label}
+              </p>
+            </div>
           </div>
+
+          <label className="mt-3.5 flex min-h-[48px] cursor-pointer items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 dark:border-emerald-800 dark:bg-emerald-950/40">
+            <input
+              type="checkbox"
+              checked={isCurrentSaved}
+              onChange={(e) => onToggleSaveCurrentOrigin(e.target.checked)}
+              className="h-5 w-5 rounded border-slate-400 text-emerald-600 accent-emerald-600"
+            />
+            <span className="text-base font-semibold text-slate-800 dark:text-slate-100">
+              Salvar como meu ponto de saída padrão
+            </span>
+          </label>
         </div>
       )}
 
@@ -409,7 +413,7 @@ export function StepOrigin({
         type="button"
         disabled={!origin}
         onClick={onContinue}
-        className="flex min-h-[60px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 text-lg font-extrabold text-white shadow-sm transition hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+        className={BTN.primaryEmerald}
       >
         <span>Continuar para Entregas</span>
         <ArrowRight className="h-6 w-6" aria-hidden="true" />

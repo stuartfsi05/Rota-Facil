@@ -5,6 +5,7 @@ import type { SharedRoutePayload } from "@/lib/routeShare";
 import type {
   AppStep,
   GpsApp,
+  OrderMode,
   OriginPoint,
   PersistedRouteState,
   RouteStop,
@@ -18,6 +19,7 @@ const DEFAULT_STATE: PersistedRouteState = {
   currentStep: 1,
   gpsPreference: "waze",
   theme: "light",
+  orderMode: "auto",
   savedOrigin: null,
   origin: null,
   stops: [],
@@ -70,6 +72,7 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
   const gpsPreference: GpsApp =
     obj.gpsPreference === "google_maps" ? "google_maps" : "waze";
   const theme: ThemeMode = obj.theme === "dark" ? "dark" : "light";
+  const orderMode: OrderMode = obj.orderMode === "manual" ? "manual" : "auto";
   const savedOrigin = isValidOrigin(obj.savedOrigin) ? obj.savedOrigin : null;
   const origin = isValidOrigin(obj.origin) ? obj.origin : savedOrigin;
 
@@ -133,6 +136,7 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
     currentStep,
     gpsPreference,
     theme,
+    orderMode,
     savedOrigin,
     origin,
     stops,
@@ -213,6 +217,16 @@ export function useRouteStore() {
   const setGpsPreference = useCallback((gpsPreference: GpsApp) => {
     const cur = getSnapshot();
     commitState({ ...cur, gpsPreference });
+  }, []);
+
+  const setOrderMode = useCallback((orderMode: OrderMode) => {
+    const cur = getSnapshot();
+    commitState({
+      ...cur,
+      orderMode,
+      needsReoptimization:
+        Boolean(cur.routeSummary) && (cur.orderMode ?? "auto") !== orderMode,
+    });
   }, []);
 
   const setTheme = useCallback((theme: ThemeMode) => {
@@ -546,6 +560,7 @@ export function useRouteStore() {
       currentStep: 1,
       gpsPreference: cur.gpsPreference,
       theme: cur.theme,
+      orderMode: "auto",
       savedOrigin: cur.savedOrigin,
       origin: cur.savedOrigin,
       stops: [],
@@ -559,6 +574,7 @@ export function useRouteStore() {
     state,
     setStep,
     setGpsPreference,
+    setOrderMode,
     setTheme,
     toggleTheme,
     selectOrigin,

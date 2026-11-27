@@ -145,4 +145,37 @@ describe("addressUtils", () => {
     ).toBe("São Paulo - SP");
     expect(inferCityContextFromOrigin("Minha localização atual (GPS)")).toBeNull();
   });
+
+  it("evita cidade duplicada quando suburb repete city e padroniza UF por extenso", () => {
+    const streetItem = formatGeoapifyItem({
+      place_id: "c1",
+      street: "Rua A",
+      housenumber: "10",
+      suburb: "Campinas",
+      city: "Campinas",
+      state: "São Paulo",
+      lat: -22.9,
+      lon: -47.06,
+    });
+    expect(streetItem?.label).toBe("Rua A, 10 - Campinas - SP");
+
+    const cityOnlyItem = formatGeoapifyItem({
+      place_id: "c2",
+      name: "Hortolândia",
+      suburb: "Hortolândia",
+      city: "Hortolândia",
+      state: "São Paulo",
+      lat: -22.85,
+      lon: -47.22,
+    });
+    expect(cityOnlyItem?.label).toBe("Hortolândia - SP");
+
+    const fallbackFormattedOnly = formatGeoapifyItem({
+      place_id: "c3",
+      formatted: "Rua B, Centro, Campinas, Campinas, Brasil",
+      lat: -22.9,
+      lon: -47.06,
+    });
+    expect(fallbackFormattedOnly?.label).toBe("Rua B, Centro, Campinas");
+  });
 });

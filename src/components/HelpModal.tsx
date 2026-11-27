@@ -3,6 +3,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   Download,
+  HelpCircle,
   ListPlus,
   LocateFixed,
   Moon,
@@ -11,6 +12,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import { BADGE, BTN, SURFACE, TEXT } from "@/lib/uiTokens";
 import type { ThemeMode } from "@/types/route";
 
 interface HelpModalProps {
@@ -77,38 +79,40 @@ export function HelpModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="help-modal-title"
-      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/70 p-3 sm:items-center"
+      className={SURFACE.modalOverlay}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div className={`max-h-[90dvh] overflow-y-auto ${SURFACE.modalPanel}`}>
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2
-              id="help-modal-title"
-              className="text-xl font-extrabold text-slate-900 dark:text-slate-50"
-            >
-              Como usar em 3 passos
-            </h2>
-            <p className="mt-0.5 text-base text-slate-600 dark:text-slate-300">
-              Simples, rápido e direto no seu celular.
-            </p>
+          <div className="flex items-center gap-3">
+            <div className={BADGE.modalIconEmerald}>
+              <HelpCircle className="h-6 w-6" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 id="help-modal-title" className={TEXT.modalTitle}>
+                Como usar em 3 passos
+              </h2>
+              <p className={TEXT.modalSubtitle}>
+                Simples, rápido e direto no seu celular.
+              </p>
+            </div>
           </div>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label="Fechar ajuda"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-slate-100 text-slate-700 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className={BTN.modalClose}
           >
             <X className="h-6 w-6" aria-hidden="true" />
           </button>
         </div>
 
         <div className="mt-5 space-y-3">
-          <div className="flex items-start gap-3.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-800/70">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
+          <div className={`flex items-start gap-3.5 ${SURFACE.cardSubtle}`}>
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
               <LocateFixed className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
@@ -123,8 +127,8 @@ export function HelpModal({
             </div>
           </div>
 
-          <div className="flex items-start gap-3.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-800/70">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+          <div className={`flex items-start gap-3.5 ${SURFACE.cardSubtle}`}>
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
               <ListPlus className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
@@ -139,8 +143,8 @@ export function HelpModal({
             </div>
           </div>
 
-          <div className="flex items-start gap-3.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-800/70">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950">
+          <div className={`flex items-start gap-3.5 ${SURFACE.cardSubtle}`}>
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-slate-950">
               <Navigation className="h-6 w-6" aria-hidden="true" />
             </div>
             <div>
@@ -159,7 +163,7 @@ export function HelpModal({
         <button
           type="button"
           onClick={onToggleTheme}
-          className="mt-4 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-slate-50 px-4 text-base font-bold text-slate-800 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          className={`mt-4 ${BTN.secondaryCompact}`}
         >
           {isDark ? (
             <>
@@ -174,7 +178,7 @@ export function HelpModal({
           )}
         </button>
 
-        <div className="mt-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-800 dark:bg-emerald-950/60">
+        <div className={`mt-4 ${SURFACE.cardHighlightEmerald}`}>
           <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-300">
             <Smartphone className="h-5 w-5 shrink-0" aria-hidden="true" />
             <p className="text-base font-extrabold">
@@ -185,7 +189,7 @@ export function HelpModal({
             <button
               type="button"
               onClick={handleInstallApp}
-              className="mt-3 flex min-h-[56px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 text-base font-extrabold text-white shadow-sm active:scale-[0.98]"
+              className={`mt-3 ${BTN.modalPrimaryEmerald}`}
             >
               <Download className="h-5 w-5" aria-hidden="true" />
               Instalar Rota Fácil agora
@@ -203,7 +207,7 @@ export function HelpModal({
         <button
           type="button"
           onClick={onClose}
-          className="mt-5 flex min-h-[56px] w-full items-center justify-center rounded-2xl bg-slate-900 px-4 text-base font-extrabold text-white active:scale-[0.98] dark:bg-slate-100 dark:text-slate-900"
+          className={`mt-5 ${BTN.modalPrimaryEmerald}`}
         >
           Entendi, vamos lá!
         </button>

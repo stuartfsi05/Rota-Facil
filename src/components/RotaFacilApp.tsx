@@ -56,6 +56,7 @@ export function RotaFacilApp() {
     state,
     setStep,
     setGpsPreference,
+    setOrderMode,
     toggleTheme,
     selectOrigin,
     toggleSaveCurrentOrigin,
@@ -80,7 +81,10 @@ export function RotaFacilApp() {
 
   const [helpOpen, setHelpOpen] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [chromeVisible, setChromeVisible] = useState(true);
   const noticeTimerRef = useRef<number | null>(null);
+  const lastScrollYRef = useRef(0);
+
   const isOnline = useSyncExternalStore(
     subscribeOnlineStatus,
     getOnlineSnapshot,
@@ -103,6 +107,29 @@ export function RotaFacilApp() {
         window.clearTimeout(noticeTimerRef.current);
       }
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    lastScrollYRef.current = window.scrollY;
+
+    const handleScroll = () => {
+      const currentY = window.scrollY;
+      const delta = currentY - lastScrollYRef.current;
+
+      if (currentY < 30) {
+        setChromeVisible(true);
+      } else if (delta > 10 && currentY > 90) {
+        setChromeVisible(false);
+      } else if (delta < -8) {
+        setChromeVisible(true);
+      }
+
+      lastScrollYRef.current = currentY;
+    };
+
+    window.addEventListener("scroll", handleScroll, { passive: true });
+    return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
   function showNotice(message: string) {
@@ -139,21 +166,31 @@ export function RotaFacilApp() {
 
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-50">
-      <Header
-        gpsPreference={state.gpsPreference}
-        theme={state.theme}
-        onChangeGpsPreference={handleChangeGps}
-        onToggleTheme={handleToggleTheme}
-        onOpenHelp={() => setHelpOpen(true)}
-      />
+      <div
+        className={`sticky top-0 z-30 transition-transform duration-200 ${
+          chromeVisible ? "translate-y-0" : "-translate-y-full"
+        }`}
+      >
+        <Header
+          gpsPreference={state.gpsPreference}
+          theme={state.theme}
+          compact={state.currentStep === 3}
+          onChangeGpsPreference={handleChangeGps}
+          onToggleTheme={handleToggleTheme}
+          onOpenHelp={() => setHelpOpen(true)}
+        />
 
-      <StepIndicator
-        currentStep={state.currentStep}
-        stopsCount={state.stops.length}
-        canAccessStep2={canAccessStep2}
-        canAccessStep3={canAccessStep3}
-        onSelectStep={setStep}
-      />
+        <StepIndicator
+          currentStep={state.currentStep}
+          stopsCount={state.stops.length}
+          canAccessStep2={canAccessStep2}
+          canAccessStep3={canAccessStep3}
+          onSelectStep={(step) => {
+            setChromeVisible(true);
+            setStep(step);
+          }}
+        />
+      </div>
 
       {!isOnline && (
         <div
@@ -187,8 +224,10 @@ export function RotaFacilApp() {
           <StepStops
             origin={state.origin}
             stops={state.stops}
+            orderMode={state.orderMode ?? "auto"}
             returnToOrigin={state.returnToOrigin}
             onChangeOriginClick={() => setStep(1)}
+            onChangeOrderMode={setOrderMode}
             onAddStop={addStop}
             onAddStopsBatch={addStopsBatch}
             onRemoveStop={removeStop}
@@ -206,6 +245,7 @@ export function RotaFacilApp() {
             origin={state.origin}
             stops={state.stops}
             gpsPreference={state.gpsPreference}
+            orderMode={state.orderMode ?? "auto"}
             returnToOrigin={state.returnToOrigin}
             routeSummary={state.routeSummary}
             needsReoptimization={Boolean(state.needsReoptimization)}
