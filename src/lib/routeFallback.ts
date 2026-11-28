@@ -179,8 +179,232 @@ export function estimateRoadMetrics(
   };
 }
 
+function buildEstimatedLeg(from: Coordinates, to: Coordinates): {
+  legDistanceKm: number;
+  legDurationMin: number;
+} {
+  const straight = haversineDistanceKm(from, to);
+  if (straight < 0.02) {
+    return { legDistanceKm: 0, legDurationMin: 0 };
+  }
+  const legDistanceKm = Math.max(
+    0.1,
+    Math.round(straight * URBAN_CIRCUITY_FACTOR * 10) / 10
+  );
+  const legDurationMin = Math.max(
+    1,
+    Math.round((legDistanceKm / AVERAGE_CITY_SPEED_KMH) * 60)
+  );
+  return { legDistanceKm, legDurationMin };
+}
+
 /**
- * Algoritmo de contingência local (Vizinho Mais Próximo + melhoria 2-opt com Haversine).
+ * Calcula métricas estimadas por trecho e totais preservando a sequência informada.
+ */
+export function attachEstimatedLegs(
+  origin: Coordinates,
+  orderedStops: RouteStop[],
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
+): {
+  orderedStops: RouteStop[];
+  totalDistanceKm: number;
+  totalTimeMin: number;
+  returnLegDistanceKm?: number;
+  returnLegDurationMin?: number;
+} {
+  const enriched = orderedStops.map((stop, idx) => {
+    const prev: Coordinates = idx === 0 ? origin : orderedStops[idx - 1];
+    const leg = buildEstimatedLeg(prev, stop);
+    return {
+      ...stop,
+      sequenceNumber: idx + 1,
+      legDistanceKm: leg.legDistanceKm,
+      legDurationMin: leg.legDurationMin,
+    };
+  });
+
+  const { totalDistanceKm, totalTimeMin } = estimateRoadMetrics(
+    origin,
+    enriched,
+    returnToOrigin,
+    returnDestination
+  );
+
+  let returnLegDistanceKm: number | undefined;
+  let returnLegDurationMin: number | undefined;
+  if (returnToOrigin && enriched.length > 0) {
+    const backLeg = buildEstimatedLeg(
+      enriched[enriched.length - 1],
+      returnDestination ?? origin
+    );
+    returnLegDistanceKm = backLeg.legDistanceKm;
+    returnLegDurationMin = backLeg.legDurationMin;
+  }
+
+  return {
+    orderedStops: enriched,
+    totalDistanceKm,
+    totalTimeMin,
+    ...(returnToOrigin ? { returnLegDistanceKm, returnLegDurationMin } : {}),
+  };
+}
+
+/**
+ * Constrói uma ordem inicial usando Farthest-Insertion (mais robusta para rotas abertas).
+ */
+export function farthestInsertionOrder(
+  origin: Coordinates,
+  stops: RouteStop[],
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
+): RouteStop[] {
+  if (stops.length <= 2) return nearestNeighborOrder(origin, stops);
+
+  const remaining = [...stops];
+  let farthestIdx = 0;
+  let farthestDist = -1;
+  for (let i = 0; i < remaining.length; i += 1) {
+    const d = haversineDistanceKm(origin, remaining[i]);
+    if (d > farthestDist) {
+      farthestDist = d;
+      farthestIdx = i;
+    }
+  }
+
+  const [seed] = remaining.splice(farthestIdx, 1);
+  const tour: RouteStop[] = [seed];
+
+  while (remaining.length > 0) {
+    let pickIdx = 0;
+    let maxMinDist = -1;
+    for (let i = 0; i < remaining.length; i += 1) {
+      let minDist = haversineDistanceKm(origin, remaining[i]);
+      for (const visited of tour) {
+        const d = haversineDistanceKm(visited, remaining[i]);
+        if (d < minDist) minDist = d;
+      }
+      if (minDist > maxMinDist) {
+        maxMinDist = minDist;
+        pickIdx = i;
+      }
+    }
+
+    const [candidate] = remaining.splice(pickIdx, 1);
+    let bestPos = tour.length;
+    let bestPathCost = Infinity;
+
+    for (let pos = 0; pos <= tour.length; pos += 1) {
+      const trial = [...tour];
+      trial.splice(pos, 0, candidate);
+      const cost = calculatePathHaversineKm(
+        origin,
+        trial,
+        returnToOrigin,
+        returnDestination
+      );
+      if (cost < bestPathCost) {
+        bestPathCost = cost;
+        bestPos = pos;
+      }
+    }
+
+    tour.splice(bestPos, 0, candidate);
+  }
+
+  return tour;
+}
+
+/**
+ * Refina o roteiro via Or-opt (realocando blocos de 1 e 2 entregas para posições melhores).
+ */
+export function orOptImprove(
+  origin: Coordinates,
+  initialOrder: RouteStop[],
+  returnToOrigin: boolean,
+  returnDestination?: Coordinates
+): RouteStop[] {
+  const n = initialOrder.length;
+  if (n <= 3) return [...initialOrder];
+
+  let route = [...initialOrder];
+  let bestCost = calculatePathHaversineKm(
+    origin,
+    route,
+    returnToOrigin,
+    returnDestination
+  );
+  let improved = true;
+  let pass = 0;
+
+  while (improved && pass < 30) {
+    improved = false;
+    pass += 1;
+
+    for (const segLen of [1, 2]) {
+      if (segLen >= route.length) continue;
+
+      for (let i = 0; i <= route.length - segLen; i += 1) {
+        const segment = route.slice(i, i + segLen);
+        const remainder = [
+          ...route.slice(0, i),
+          ...route.slice(i + segLen),
+        ];
+
+        for (let pos = 0; pos <= remainder.length; pos += 1) {
+          if (pos === i) continue;
+          const candidate = [
+            ...remainder.slice(0, pos),
+            ...segment,
+            ...remainder.slice(pos),
+          ];
+          const cost = calculatePathHaversineKm(
+            origin,
+            candidate,
+            returnToOrigin,
+            returnDestination
+          );
+          if (cost + 1e-9 < bestCost) {
+            route = candidate;
+            bestCost = cost;
+            improved = true;
+            break;
+          }
+        }
+        if (improved) break;
+      }
+      if (improved) break;
+    }
+  }
+
+  return route;
+}
+
+function greedyFromSeed(seed: RouteStop, allStops: RouteStop[]): RouteStop[] {
+  const remaining = allStops.filter((s) => s.id !== seed.id);
+  const ordered = [seed];
+  let current: Coordinates = seed;
+
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const dist = haversineDistanceKm(current, remaining[i]);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    const [chosen] = remaining.splice(bestIdx, 1);
+    ordered.push(chosen);
+    current = chosen;
+  }
+
+  return ordered;
+}
+
+/**
+ * Algoritmo de contingência local (Multi-Start + Farthest-Insertion + 2-opt + Or-opt com Haversine).
  */
 export function optimizeLocally(
   origin: OriginPoint,
@@ -194,32 +418,64 @@ export function optimizeLocally(
       totalDistanceKm: 0,
       totalTimeMin: 0,
       usedFallback: true,
+      optimizationSource: "local",
     };
   }
 
-  const initial = nearestNeighborOrder(origin, stops);
-  const improved = twoOptImprove(
-    origin,
-    initial,
-    returnToOrigin,
-    returnDestination
-  );
-  const orderedStops = improved.map((stop, idx) => ({
-    ...stop,
-    sequenceNumber: idx + 1,
-  }));
+  const candidates: RouteStop[][] = [
+    nearestNeighborOrder(origin, stops),
+    farthestInsertionOrder(origin, stops, returnToOrigin, returnDestination),
+  ];
 
-  const { totalDistanceKm, totalTimeMin } = estimateRoadMetrics(
+  if (stops.length >= 4) {
+    const nearestSeeds = [...stops]
+      .sort(
+        (a, b) => haversineDistanceKm(origin, a) - haversineDistanceKm(origin, b)
+      )
+      .slice(0, 4);
+    for (const seed of nearestSeeds) {
+      candidates.push(greedyFromSeed(seed, stops));
+    }
+  }
+
+  let bestTour = candidates[0];
+  let bestCost = Infinity;
+
+  for (const candidate of candidates) {
+    const afterTwoOpt = twoOptImprove(
+      origin,
+      candidate,
+      returnToOrigin,
+      returnDestination
+    );
+    const refined = orOptImprove(
+      origin,
+      afterTwoOpt,
+      returnToOrigin,
+      returnDestination
+    );
+    const cost = calculatePathHaversineKm(
+      origin,
+      refined,
+      returnToOrigin,
+      returnDestination
+    );
+    if (cost + 1e-9 < bestCost) {
+      bestCost = cost;
+      bestTour = refined;
+    }
+  }
+
+  const result = attachEstimatedLegs(
     origin,
-    orderedStops,
+    bestTour,
     returnToOrigin,
     returnDestination
   );
 
   return {
-    orderedStops,
-    totalDistanceKm,
-    totalTimeMin,
+    ...result,
     usedFallback: true,
+    optimizationSource: "local",
   };
 }

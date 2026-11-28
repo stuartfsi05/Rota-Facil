@@ -97,6 +97,16 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
         skippedCount:
           typeof stop.skippedCount === "number" ? stop.skippedCount : undefined,
         approximatePosition: Boolean(stop.approximatePosition),
+        legDistanceKm:
+          typeof stop.legDistanceKm === "number" &&
+          Number.isFinite(stop.legDistanceKm)
+            ? stop.legDistanceKm
+            : undefined,
+        legDurationMin:
+          typeof stop.legDurationMin === "number" &&
+          Number.isFinite(stop.legDurationMin)
+            ? stop.legDurationMin
+            : undefined,
       }))
     : [];
 
@@ -115,6 +125,22 @@ function sanitizePersistedState(raw: unknown): PersistedRouteState {
         totalDistanceKm: sum.totalDistanceKm,
         totalTimeMin: sum.totalTimeMin,
         usedFallback: Boolean(sum.usedFallback),
+        returnLegDistanceKm:
+          typeof sum.returnLegDistanceKm === "number" &&
+          Number.isFinite(sum.returnLegDistanceKm)
+            ? sum.returnLegDistanceKm
+            : undefined,
+        returnLegDurationMin:
+          typeof sum.returnLegDurationMin === "number" &&
+          Number.isFinite(sum.returnLegDurationMin)
+            ? sum.returnLegDurationMin
+            : undefined,
+        optimizationSource:
+          sum.optimizationSource === "geoapify" ||
+          sum.optimizationSource === "local" ||
+          sum.optimizationSource === "manual"
+            ? sum.optimizationSource
+            : undefined,
       };
     }
   }
@@ -387,7 +413,12 @@ export function useRouteStore() {
   }, []);
 
   const updateStopAddress = useCallback(
-    (id: string, formatted: string, rawInput?: string) => {
+    (
+      id: string,
+      formatted: string,
+      rawInput?: string,
+      coords?: { lat: number; lon: number; approximatePosition?: boolean }
+    ) => {
       const cur = getSnapshot();
       commitState({
         ...cur,
@@ -397,9 +428,17 @@ export function useRouteStore() {
                 ...s,
                 formatted,
                 rawInput: rawInput ?? formatted,
+                ...(coords
+                  ? {
+                      lat: coords.lat,
+                      lon: coords.lon,
+                      approximatePosition: coords.approximatePosition,
+                    }
+                  : {}),
               }
             : s
         ),
+        ...(coords && cur.routeSummary ? { needsReoptimization: true } : {}),
       });
     },
     []

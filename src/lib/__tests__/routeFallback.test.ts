@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  attachEstimatedLegs,
+  farthestInsertionOrder,
   haversineDistanceKm,
   nearestNeighborOrder,
   optimizeLocally,
+  orOptImprove,
   twoOptImprove,
 } from "@/lib/routeFallback";
 import type { OriginPoint, RouteStop } from "@/types/route";
@@ -132,5 +135,33 @@ describe("routeFallback", () => {
     const closedRes = optimizeLocally(streetGps, stops, true, homeDepot);
 
     expect(closedRes.totalDistanceKm).toBeGreaterThan(openRes.totalDistanceKm);
+    expect(openRes.optimizationSource).toBe("local");
+    expect(openRes.orderedStops[0].legDistanceKm).toBeGreaterThan(0);
+    expect(openRes.orderedStops[0].legDurationMin).toBeGreaterThanOrEqual(1);
+    expect(closedRes.returnLegDistanceKm).toBeGreaterThan(0);
+  });
+
+  it("anexa métricas por trecho e aplica Or-opt / Farthest-Insertion preservando consistência", () => {
+    const manualList = [
+      makeStop("longe", -22.95, -47.12),
+      makeStop("perto", -22.908, -47.062),
+      makeStop("meio", -22.925, -47.085),
+    ];
+    const enriched = attachEstimatedLegs(origin, manualList, true);
+    expect(enriched.orderedStops.map((s) => s.id)).toEqual([
+      "longe",
+      "perto",
+      "meio",
+    ]);
+    expect(enriched.orderedStops.every((s) => (s.legDistanceKm ?? 0) > 0)).toBe(
+      true
+    );
+    expect(enriched.returnLegDistanceKm).toBeGreaterThan(0);
+
+    const farthest = farthestInsertionOrder(origin, manualList, false);
+    expect(farthest).toHaveLength(3);
+
+    const refined = orOptImprove(origin, manualList, false);
+    expect(refined).toHaveLength(3);
   });
 });

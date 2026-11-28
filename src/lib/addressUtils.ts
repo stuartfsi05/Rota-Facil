@@ -387,6 +387,49 @@ export function buildOriginReturnDeepLink(
 }
 
 /**
+ * Monta uma URL do Google Maps com o trajeto completo (até 9 paradas intermediárias + destino)
+ * para o entregador visualizar o desenho da rota no aplicativo caso queira.
+ */
+export function buildMultiStopGoogleMapsUrl(
+  origin: OriginPoint,
+  pendingStops: RouteStop[],
+  returnToOrigin: boolean
+): string {
+  const originCoord = `${origin.lat},${origin.lon}`;
+  if (pendingStops.length === 0) {
+    return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(originCoord)}&destination=${encodeURIComponent(origin.label)}&travelmode=driving`;
+  }
+
+  let destination: string;
+  let waypointsList: RouteStop[];
+
+  if (returnToOrigin) {
+    destination = originCoord;
+    waypointsList = pendingStops.slice(0, 9);
+  } else {
+    const lastStop = pendingStops[pendingStops.length - 1];
+    destination = getNavigationDestinationText(lastStop);
+    waypointsList = pendingStops.slice(0, -1).slice(0, 9);
+  }
+
+  const params = new URLSearchParams({
+    api: "1",
+    origin: originCoord,
+    destination,
+    travelmode: "driving",
+  });
+
+  if (waypointsList.length > 0) {
+    params.set(
+      "waypoints",
+      waypointsList.map((s) => getNavigationDestinationText(s)).join("|")
+    );
+  }
+
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+/**
  * Evita adicionar endereços duplicados comparando texto normalizado ou
  * coordenadas muito próximas (~15m) com o mesmo número de porta.
  */
@@ -521,7 +564,7 @@ export function inferCityContextFromOrigin(originLabel?: string): string | null 
   }
 
   const cityStateMatch = trimmed.match(
-    /,\s*([^,-]{2,40}\s*-\s*[A-Z]{2})\s*$/i
+    /(?:^|[,-])\s*([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ\s'.]{1,40}\s*-\s*[A-Z]{2})\s*$/i
   );
   if (cityStateMatch?.[1]) {
     return cityStateMatch[1].trim();
@@ -529,11 +572,43 @@ export function inferCityContextFromOrigin(originLabel?: string): string | null 
 
   const lastComma = trimmed.lastIndexOf(",");
   if (lastComma !== -1) {
-    const candidate = trimmed.slice(lastComma + 1).trim();
-    if (candidate.length >= 3 && !/^\d+$/.test(candidate)) {
+    const candidate = trimmed
+      .slice(lastComma + 1)
+      .replace(/^\d+\s*[-–—]\s*/, "")
+      .trim();
+    if (
+      candidate.length >= 3 &&
+      !/^\d+$/.test(candidate) &&
+      !/^\d+\s/.test(candidate)
+    ) {
       return candidate;
     }
   }
 
   return null;
+}
+
+/**
+ * Verifica se o texto digitado já possui CEP, UF ou nome da cidade de origem.
+ */
+export function hasCityOrUfOrCep(
+  address: string,
+  originCity: string | null
+): boolean {
+  if (/\b\d{5}-?\d{3}\b/.test(address)) return true;
+  if (
+    /[-,]\s*(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b/i.test(
+      address
+    )
+  ) {
+    return true;
+  }
+  if (!originCity) return true;
+  const cityOnly = originCity.split("-")[0]?.trim().toLowerCase();
+  if (!cityOnly) return true;
+  return address
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .includes(cityOnly.normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
 }

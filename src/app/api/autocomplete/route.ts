@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { formatGeoapifyItem } from "@/lib/addressUtils";
+import {
+  extractHouseNumber,
+  formatGeoapifyItem,
+  hasCityOrUfOrCep,
+  inferCityContextFromOrigin,
+} from "@/lib/addressUtils";
 import {
   fetchGeoapifyJson,
   GEOAPIFY_BASE_URL,
@@ -68,22 +73,32 @@ export async function GET(request: NextRequest) {
 
   const lat = parseOptionalCoord(searchParams.get("lat"), -90, 90);
   const lon = parseOptionalCoord(searchParams.get("lon"), -180, 180);
+  const originLabel = (searchParams.get("originLabel") ?? "").trim().slice(0, 200);
   const enrichedText = await resolveCepIfPresent(text);
+  const originCity = originLabel ? inferCityContextFromOrigin(originLabel) : null;
+  const shouldInjectCity = Boolean(
+    originCity &&
+      !hasCityOrUfOrCep(enrichedText, originCity) &&
+      extractHouseNumber(enrichedText)
+  );
+  const primaryQueryText = shouldInjectCity
+    ? `${enrichedText}, ${originCity}`
+    : enrichedText;
 
-  const params = new URLSearchParams({
-    text: enrichedText,
-    lang: "pt",
-    limit: "5",
-    filter: "countrycode:br",
-    format: "json",
-    apiKey,
-  });
+  async function queryAutocomplete(queryText: string): Promise<AddressSuggestion[]> {
+    const params = new URLSearchParams({
+      text: queryText,
+      lang: "pt",
+      limit: "5",
+      filter: "countrycode:br",
+      format: "json",
+      apiKey: apiKey as string,
+    });
 
-  if (lat !== null && lon !== null) {
-    params.set("bias", `proximity:${lon},${lat}`);
-  }
+    if (lat !== null && lon !== null) {
+      params.set("bias", `proximity:${lon},${lat}`);
+    }
 
-  try {
     const data = await fetchGeoapifyJson<GeoapifyAutocompletePayload>(
       `${GEOAPIFY_BASE_URL}/geocode/autocomplete?${params.toString()}`,
       undefined,
@@ -96,9 +111,16 @@ export async function GET(request: NextRequest) {
       ? data.features
       : [];
 
-    const suggestions: AddressSuggestion[] = rawList
+    return rawList
       .map((item) => formatGeoapifyItem(item))
       .filter((item): item is AddressSuggestion => item !== null);
+  }
+
+  try {
+    let suggestions = await queryAutocomplete(primaryQueryText);
+    if (suggestions.length === 0 && shouldInjectCity) {
+      suggestions = await queryAutocomplete(enrichedText);
+    }
 
     return NextResponse.json({ suggestions });
   } catch {

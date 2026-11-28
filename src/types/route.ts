@@ -32,12 +32,17 @@ export interface RouteStop extends Coordinates {
   sequenceNumber?: number;
   skippedCount?: number;
   approximatePosition?: boolean;
+  legDistanceKm?: number;
+  legDurationMin?: number;
 }
 
 export interface RouteSummary {
   totalDistanceKm: number;
   totalTimeMin: number;
   usedFallback: boolean;
+  returnLegDistanceKm?: number;
+  returnLegDurationMin?: number;
+  optimizationSource?: "geoapify" | "local" | "manual";
 }
 
 export type OrderMode = "auto" | "manual";
@@ -90,6 +95,7 @@ export interface OptimizeRouteRequest {
   origin: OriginPoint;
   returnToOrigin: boolean;
   returnDestination?: OriginPoint;
+  preserveOrder?: boolean;
   stops: RouteStop[];
 }
 

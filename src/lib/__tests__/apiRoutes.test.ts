@@ -71,6 +71,26 @@ describe("API Route Handlers", () => {
     const calledUrl = String(fetchMock.mock.calls[0][0]);
     expect(calledUrl).toContain("filter=countrycode%3Abr");
     expect(calledUrl).toContain("bias=proximity%3A-46.63%2C-23.55");
+
+    // Verifica injeção de originLabel quando há número e nenhuma cidade informada
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ results: [] }), { status: 200 })
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ results: [] }), { status: 200 })
+    );
+    const ctxReq = new NextRequest(
+      "http://localhost:3000/api/autocomplete?text=Rua%20Conceicao%20233&lat=-22.9&lon=-47.06&originLabel=Rua%20A%2C%2010%20-%20Campinas%20-%20SP"
+    );
+    await autocompleteGet(ctxReq);
+    const firstCtxText = new URL(
+      String(fetchMock.mock.calls[1][0])
+    ).searchParams.get("text");
+    expect(firstCtxText).toBe("Rua Conceicao 233, Campinas - SP");
+    const fallbackCtxText = new URL(
+      String(fetchMock.mock.calls[2][0])
+    ).searchParams.get("text");
+    expect(fallbackCtxText).toBe("Rua Conceicao 233");
   });
 
   it("valida coordenadas em GET /api/reverse-geocode e formata endereço", async () => {
@@ -196,7 +216,7 @@ describe("API Route Handlers", () => {
     expect(singleRes.status).toBe(200);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // Agora testa 2 paradas com sucesso na Geoapify Route Planner
+    // Agora testa 2 paradas com sucesso na Geoapify Route Planner e extração de legs[]
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -205,10 +225,14 @@ describe("API Route Handlers", () => {
               properties: {
                 distance: 14800,
                 time: 2280,
+                legs: [
+                  { from_waypoint_index: 0, to_waypoint_index: 1, distance: 1200, time: 180 },
+                  { from_waypoint_index: 1, to_waypoint_index: 2, distance: 13600, time: 2100 },
+                ],
                 actions: [
-                  { type: "start" },
-                  { type: "job", job_index: 1, job_id: "s2" },
-                  { type: "job", job_index: 0, job_id: "s1" },
+                  { type: "start", waypoint_index: 0 },
+                  { type: "job", job_index: 1, job_id: "s2", waypoint_index: 1 },
+                  { type: "job", job_index: 0, job_id: "s1", waypoint_index: 2 },
                   { type: "end" },
                 ],
               },
@@ -250,12 +274,17 @@ describe("API Route Handlers", () => {
     expect(multiRes.status).toBe(200);
     const multiBody = await multiRes.json();
     expect(multiBody.usedFallback).toBe(false);
+    expect(multiBody.optimizationSource).toBe("geoapify");
     expect(multiBody.totalDistanceKm).toBe(14.8);
     expect(multiBody.totalTimeMin).toBe(38);
     expect(multiBody.orderedStops.map((s: { id: string }) => s.id)).toEqual([
       "s2",
       "s1",
     ]);
+    expect(multiBody.orderedStops[0].legDistanceKm).toBe(1.2);
+    expect(multiBody.orderedStops[0].legDurationMin).toBe(3);
+    expect(multiBody.orderedStops[1].legDistanceKm).toBe(13.6);
+    expect(multiBody.orderedStops[1].legDurationMin).toBe(35);
 
     const sentWithoutReturn = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(sentWithoutReturn.agents[0].end_location).toBeUndefined();
@@ -488,6 +517,67 @@ describe("API Route Handlers", () => {
     const sent = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(sent.agents[0].start_location).toEqual([-46.66, -23.58]);
     expect(sent.agents[0].end_location).toEqual([-46.63, -23.55]);
+    expect(sent.type).toBe("balanced");
+
+    // Verifica preservação de ordem manual com métricas por trecho via /v1/routing
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          features: [
+            {
+              properties: {
+                distance: 6200,
+                time: 720,
+                legs: [
+                  { distance: 2500, time: 300 },
+                  { distance: 3700, time: 420 },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    const manualReq = new NextRequest(
+      "http://localhost:3000/api/optimize-route",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          origin: { lat: -23.58, lon: -46.66, label: "Saída" },
+          returnToOrigin: false,
+          preserveOrder: true,
+          stops: [
+            {
+              id: "m1",
+              rawInput: "Rua Primeira, 10",
+              formatted: "Rua Primeira, 10",
+              lat: -23.56,
+              lon: -46.64,
+            },
+            {
+              id: "m2",
+              rawInput: "Rua Segunda, 20",
+              formatted: "Rua Segunda, 20",
+              lat: -23.57,
+              lon: -46.65,
+            },
+          ],
+        }),
+      }
+    );
+    const manualRes = await optimizeRoutePost(manualReq);
+    expect(manualRes.status).toBe(200);
+    const manualBody = await manualRes.json();
+    expect(manualBody.optimizationSource).toBe("manual");
+    expect(manualBody.orderedStops.map((s: { id: string }) => s.id)).toEqual([
+      "m1",
+      "m2",
+    ]);
+    expect(manualBody.orderedStops[0].legDistanceKm).toBe(2.5);
+    expect(manualBody.orderedStops[0].legDurationMin).toBe(5);
+    expect(manualBody.orderedStops[1].legDistanceKm).toBe(3.7);
+    expect(manualBody.orderedStops[1].legDurationMin).toBe(7);
 
     for (let i = 0; i < 20; i += 1) {
       await autocompleteGet(

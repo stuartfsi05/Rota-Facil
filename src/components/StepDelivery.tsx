@@ -12,6 +12,7 @@ import {
   Copy,
   Home,
   Loader2,
+  MapPin,
   Navigation,
   PartyPopper,
   PlusCircle,
@@ -21,13 +22,14 @@ import {
   Trash2,
 } from "lucide-react";
 import { ConfirmClearModal } from "@/components/ConfirmClearModal";
+import { RouteMapCard } from "@/components/RouteMapCard";
 import {
   buildGpsDeepLink,
   buildOriginReturnDeepLink,
   getNavigationDestinationText,
 } from "@/lib/addressUtils";
 import { resolveEffectiveStartPoint } from "@/lib/reoptimizeHelper";
-import { estimateRoadMetrics } from "@/lib/routeFallback";
+import { attachEstimatedLegs, haversineDistanceKm } from "@/lib/routeFallback";
 import {
   buildWhatsAppRouteMessage,
   encodeShareableRoute,
@@ -115,18 +117,113 @@ export function StepDelivery({
 
   const activeStop = pendingStops[0] ?? null;
   const nextStops = pendingStops.slice(1);
+  const lastCompletedStop = [...completedStops].sort(
+    (a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0)
+  )[0] ?? null;
+
+  function estimateSegment(
+    from: { lat: number; lon: number },
+    to: { lat: number; lon: number }
+  ): { km: number; min: number } {
+    const straight = haversineDistanceKm(from, to);
+    if (straight < 0.02) return { km: 0, min: 0 };
+    const km = Math.max(0.1, Math.round(straight * 1.3 * 10) / 10);
+    const min = Math.max(1, Math.round((km / 25) * 60));
+    return { km, min };
+  }
+
+  function formatKm(km: number): string {
+    return km.toLocaleString("pt-BR", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+  }
+
+  const remainingMetrics = (() => {
+    if (completedCount === 0) {
+      return {
+        distanceKm: routeSummary.totalDistanceKm,
+        timeMin: routeSummary.totalTimeMin,
+        isRemainingOnly: false,
+      };
+    }
+    if (pendingStops.length === 0) {
+      return { distanceKm: 0, timeMin: 0, isRemainingOnly: true };
+    }
+
+    let sumKm = 0;
+    let sumMin = 0;
+
+    const firstStart = lastCompletedStop ?? origin;
+    const firstLeg =
+      pendingStops[0].legDistanceKm !== undefined &&
+      pendingStops[0].legDurationMin !== undefined &&
+      !lastCompletedStop
+        ? {
+            km: pendingStops[0].legDistanceKm,
+            min: pendingStops[0].legDurationMin,
+          }
+        : estimateSegment(firstStart, pendingStops[0]);
+
+    sumKm += firstLeg.km;
+    sumMin += firstLeg.min;
+
+    for (let i = 1; i < pendingStops.length; i += 1) {
+      const s = pendingStops[i];
+      const leg =
+        s.legDistanceKm !== undefined && s.legDurationMin !== undefined
+          ? { km: s.legDistanceKm, min: s.legDurationMin }
+          : estimateSegment(pendingStops[i - 1], s);
+      sumKm += leg.km;
+      sumMin += leg.min;
+    }
+
+    if (returnToOrigin) {
+      const lastPending = pendingStops[pendingStops.length - 1];
+      const retEst = estimateSegment(lastPending, origin);
+      sumKm += routeSummary.returnLegDistanceKm ?? retEst.km;
+      sumMin += routeSummary.returnLegDurationMin ?? retEst.min;
+    }
+
+    return {
+      distanceKm: Math.round(sumKm * 10) / 10,
+      timeMin: Math.max(1, Math.round(sumMin)),
+      isRemainingOnly: true,
+    };
+  })();
+
+  const activeLegLabel = (() => {
+    if (!activeStop) return null;
+    if (completedCount === 0) {
+      const seg =
+        activeStop.legDistanceKm !== undefined &&
+        activeStop.legDurationMin !== undefined
+          ? { km: activeStop.legDistanceKm, min: activeStop.legDurationMin }
+          : estimateSegment(origin, activeStop);
+      return `A ${formatKm(seg.km)} km da saída • ~${seg.min} min`;
+    }
+    if (lastCompletedStop) {
+      const seg = estimateSegment(lastCompletedStop, activeStop);
+      return `A ${formatKm(seg.km)} km da entrega anterior • ~${seg.min} min`;
+    }
+    return null;
+  })();
+
   const gpsButtonLabel =
     gpsPreference === "waze" ? "ABRIR NO WAZE" : "ABRIR NO GOOGLE MAPS";
   const gpsShortName = gpsPreference === "waze" ? "Waze" : "Maps";
   const gpsFullName = gpsPreference === "waze" ? "Waze" : "Google Maps";
 
-  const formattedDistance = routeSummary.totalDistanceKm.toLocaleString(
-    "pt-BR",
-    {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    }
-  );
+  const formattedDistance = formatKm(routeSummary.totalDistanceKm);
+  const formattedHeaderDistance = formatKm(remainingMetrics.distanceKm);
+
+  const methodExplanation =
+    routeSummary.optimizationSource === "manual" ||
+    (routeSummary.optimizationSource !== "geoapify" && orderMode === "manual")
+      ? "Seguindo a ordem escolhida por você"
+      : routeSummary.usedFallback
+      ? "Rota ordenada pelas entregas mais próximas"
+      : "Rota otimizada pelas ruas mais rápidas";
 
   function scheduleToast(action: {
     type: "deliver" | "skip";
@@ -239,57 +336,62 @@ export function StepDelivery({
     }
   }
 
-  async function handleRecalculateRoute() {
+  async function handleRecalculateRoute(forceAuto = false) {
     if (pendingStops.length === 0) return;
     setIsReoptimizing(true);
     setReoptimizeError(null);
+    const isManual = !forceAuto && orderMode === "manual" && pendingStops.length > 1;
     try {
       const { startPoint, returnDestination } =
         await resolveEffectiveStartPoint(origin, stops);
 
-      if (orderMode === "manual" && pendingStops.length > 1) {
-        const manualOrdered = pendingStops.map((s, idx) => ({
-          ...s,
-          sequenceNumber: idx + 1,
-        }));
-        const metrics = estimateRoadMetrics(
-          startPoint,
-          manualOrdered,
-          returnToOrigin,
-          returnDestination
-        );
-        onReoptimized(manualOrdered, {
-          totalDistanceKm: metrics.totalDistanceKm,
-          totalTimeMin: metrics.totalTimeMin,
-          usedFallback: false,
+      try {
+        const res = await fetch("/api/optimize-route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: startPoint,
+            returnToOrigin,
+            returnDestination,
+            preserveOrder: isManual,
+            stops: pendingStops,
+          }),
         });
-        return;
+        const data = (await res.json()) as OptimizeRouteResponse;
+        if (!res.ok || !Array.isArray(data.orderedStops)) {
+          setReoptimizeError(
+            data.error || "Não foi possível recalcular agora. Tente novamente."
+          );
+          return;
+        }
+        onReoptimized(data.orderedStops, {
+          totalDistanceKm: data.totalDistanceKm,
+          totalTimeMin: data.totalTimeMin,
+          usedFallback: data.usedFallback,
+          returnLegDistanceKm: data.returnLegDistanceKm,
+          returnLegDurationMin: data.returnLegDurationMin,
+          optimizationSource: data.optimizationSource,
+        });
+      } catch {
+        if (isManual) {
+          const manualFallback = attachEstimatedLegs(
+            startPoint,
+            pendingStops,
+            returnToOrigin,
+            returnDestination
+          );
+          onReoptimized(manualFallback.orderedStops, {
+            totalDistanceKm: manualFallback.totalDistanceKm,
+            totalTimeMin: manualFallback.totalTimeMin,
+            usedFallback: true,
+            returnLegDistanceKm: manualFallback.returnLegDistanceKm,
+            returnLegDurationMin: manualFallback.returnLegDurationMin,
+            optimizationSource: "manual",
+          });
+          return;
+        }
+        setReoptimizeError("Sem conexão para recalcular a ordem agora.");
       }
-
-      const res = await fetch("/api/optimize-route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin: startPoint,
-          returnToOrigin,
-          returnDestination,
-          stops: pendingStops,
-        }),
-      });
-      const data = (await res.json()) as OptimizeRouteResponse;
-      if (!res.ok || !Array.isArray(data.orderedStops)) {
-        setReoptimizeError(
-          data.error || "Não foi possível recalcular agora. Tente novamente."
-        );
-        return;
-      }
-      onReoptimized(data.orderedStops, {
-        totalDistanceKm: data.totalDistanceKm,
-        totalTimeMin: data.totalTimeMin,
-        usedFallback: data.usedFallback,
-      });
-    } catch {
-      setReoptimizeError("Sem conexão para recalcular a ordem agora.");
     } finally {
       setIsReoptimizing(false);
     }
@@ -307,7 +409,11 @@ export function StepDelivery({
               : `${totalStops} de ${totalStops} concluídas`}
           </h1>
           <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-            {formattedDistance} km • ~{routeSummary.totalTimeMin} min
+            {remainingMetrics.isRemainingOnly
+              ? pendingStops.length > 0
+                ? `Restam ${formattedHeaderDistance} km • ~${remainingMetrics.timeMin} min`
+                : `${formattedDistance} km rodados`
+              : `${formattedDistance} km • ~${routeSummary.totalTimeMin} min`}
           </span>
         </div>
 
@@ -325,12 +431,41 @@ export function StepDelivery({
           />
         </div>
 
-        {routeSummary.usedFallback && (
-          <p className="mt-2 text-sm font-medium text-slate-600 dark:text-slate-300">
-            Roteiro organizado pelos endereços mais próximos de você.
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+            {methodExplanation}
+          </p>
+          {pendingStops.length >= 2 && (
+            <button
+              type="button"
+              disabled={isReoptimizing}
+              onClick={() => handleRecalculateRoute(true)}
+              className={BTN.tertiary}
+            >
+              {isReoptimizing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Reotimizar daqui
+            </button>
+          )}
+        </div>
+        {reoptimizeError && !needsReoptimization && (
+          <p className="mt-1.5 text-xs font-bold text-red-700 dark:text-red-300">
+            {reoptimizeError}
           </p>
         )}
       </div>
+
+      {totalStops > 0 && (
+        <RouteMapCard
+          origin={origin}
+          stops={stops}
+          activeStopId={activeStop?.id ?? null}
+          returnToOrigin={returnToOrigin}
+        />
+      )}
 
       {needsReoptimization && pendingStops.length > 0 && (
         <div
@@ -361,7 +496,7 @@ export function StepDelivery({
           <button
             type="button"
             disabled={isReoptimizing}
-            onClick={handleRecalculateRoute}
+            onClick={() => handleRecalculateRoute(false)}
             className="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-3 text-sm font-extrabold text-slate-950 active:scale-[0.98] disabled:opacity-60"
           >
             {isReoptimizing ? (
@@ -418,6 +553,13 @@ export function StepDelivery({
           <p className="mt-3 text-xl font-extrabold leading-snug text-slate-900 dark:text-slate-50">
             {activeStop.formatted}
           </p>
+
+          {activeLegLabel && (
+            <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-extrabold text-blue-800 dark:bg-blue-950/70 dark:text-blue-200">
+              <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {activeLegLabel}
+            </p>
+          )}
 
           {activeStop.note && activeStop.note.trim().length > 0 && (
             <div className="mt-3 flex items-start gap-2.5 rounded-2xl border-2 border-amber-400 bg-amber-100 px-3.5 py-3 text-base font-bold text-amber-950 dark:border-amber-500 dark:bg-amber-950/80 dark:text-amber-100">
@@ -504,50 +646,66 @@ export function StepDelivery({
             Próximas Paradas ({nextStops.length})
           </h2>
 
-          {nextStops.map((stop, idx) => (
-            <div key={stop.id} className={SURFACE.card}>
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={BADGE.pillNeutral}>
-                      Parada {completedCount + idx + 2}
-                    </span>
-                    {stop.skippedCount && stop.skippedCount > 0 ? (
-                      <span className={BADGE.warning}>2ª tentativa</span>
-                    ) : null}
-                  </div>
-                  <p className="mt-1.5 text-base font-bold leading-snug text-slate-900 dark:text-slate-50">
-                    {stop.formatted}
-                  </p>
-                  {stop.note && stop.note.trim().length > 0 && (
-                    <p className="mt-1 text-sm font-semibold text-amber-800 dark:text-amber-300">
-                      Obs.: {stop.note}
+          {nextStops.map((stop, idx) => {
+            const prevStop = pendingStops[idx];
+            const leg =
+              stop.legDistanceKm !== undefined &&
+              stop.legDurationMin !== undefined
+                ? { km: stop.legDistanceKm, min: stop.legDurationMin }
+                : prevStop
+                ? estimateSegment(prevStop, stop)
+                : null;
+
+            return (
+              <div key={stop.id} className={SURFACE.card}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={BADGE.pillNeutral}>
+                        Parada {completedCount + idx + 2}
+                      </span>
+                      {leg && (
+                        <span className="inline-block rounded-lg bg-blue-50 px-2 py-0.5 text-xs font-extrabold text-blue-700 dark:bg-blue-950/70 dark:text-blue-300">
+                          +{formatKm(leg.km)} km • ~{leg.min} min
+                        </span>
+                      )}
+                      {stop.skippedCount && stop.skippedCount > 0 ? (
+                        <span className={BADGE.warning}>2ª tentativa</span>
+                      ) : null}
+                    </div>
+                    <p className="mt-1.5 text-base font-bold leading-snug text-slate-900 dark:text-slate-50">
+                      {stop.formatted}
                     </p>
-                  )}
+                    {stop.note && stop.note.trim().length > 0 && (
+                      <p className="mt-1 text-sm font-semibold text-amber-800 dark:text-amber-300">
+                        Obs.: {stop.note}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  <a
+                    href={buildGpsDeepLink(stop, gpsPreference)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-blue-50 px-3 text-sm font-extrabold text-blue-700 transition hover:bg-blue-100 active:scale-[0.98] dark:bg-blue-950/70 dark:text-blue-300 dark:hover:bg-blue-950"
+                  >
+                    <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Abrir no {gpsShortName}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => onBringToTop(stop.id)}
+                    className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-extrabold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                  >
+                    <ArrowUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Fazer agora
+                  </button>
                 </div>
               </div>
-
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                <a
-                  href={buildGpsDeepLink(stop, gpsPreference)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-blue-50 px-3 text-sm font-extrabold text-blue-700 transition hover:bg-blue-100 active:scale-[0.98] dark:bg-blue-950/70 dark:text-blue-300 dark:hover:bg-blue-950"
-                >
-                  <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  Abrir no {gpsShortName}
-                </a>
-                <button
-                  type="button"
-                  onClick={() => onBringToTop(stop.id)}
-                  className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 text-sm font-extrabold text-slate-800 transition hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
-                >
-                  <ArrowUp className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  Fazer agora
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

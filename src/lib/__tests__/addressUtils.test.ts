@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildGpsDeepLink,
+  buildMultiStopGoogleMapsUrl,
   cleanBatchLines,
   extractHouseNumber,
   formatGeoapifyItem,
+  hasCityOrUfOrCep,
   inferCityContextFromOrigin,
   isDuplicateStop,
   preserveHouseNumber,
@@ -143,7 +145,45 @@ describe("addressUtils", () => {
     expect(
       inferCityContextFromOrigin("Praça da Sé - Glicério, São Paulo - SP")
     ).toBe("São Paulo - SP");
+    expect(
+      inferCityContextFromOrigin("Rua A, 10 - Campinas - SP")
+    ).toBe("Campinas - SP");
+    expect(inferCityContextFromOrigin("Hortolândia - SP")).toBe(
+      "Hortolândia - SP"
+    );
     expect(inferCityContextFromOrigin("Minha localização atual (GPS)")).toBeNull();
+
+    expect(hasCityOrUfOrCep("Rua Augusta, 500", "Campinas - SP")).toBe(false);
+    expect(hasCityOrUfOrCep("Av. Brasil, 450, Campinas", "Campinas - SP")).toBe(
+      true
+    );
+    expect(hasCityOrUfOrCep("Rua A, 10 - Sumaré - SP", "Campinas - SP")).toBe(
+      true
+    );
+
+    const multiUrl = buildMultiStopGoogleMapsUrl(
+      { lat: -22.9, lon: -47.06, label: "Saída" },
+      [
+        {
+          id: "s1",
+          rawInput: "Rua A, 10",
+          formatted: "Rua A, 10 - Campinas - SP",
+          lat: -22.91,
+          lon: -47.07,
+        },
+        {
+          id: "s2",
+          rawInput: "Av. Brasil, 500",
+          formatted: "Av. Brasil, 500 - Campinas - SP",
+          lat: -22.89,
+          lon: -47.06,
+        },
+      ],
+      false
+    );
+    expect(multiUrl).toContain("origin=-22.9%2C-47.06");
+    expect(multiUrl).toContain("waypoints=Rua+A%2C+10");
+    expect(multiUrl).toContain("destination=Av.+Brasil%2C+500");
   });
 
   it("evita cidade duplicada quando suburb repete city e padroniza UF por extenso", () => {

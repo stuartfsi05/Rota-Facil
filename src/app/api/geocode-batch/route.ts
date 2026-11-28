@@ -4,6 +4,7 @@ import {
   cleanBatchLines,
   extractHouseNumber,
   formatGeoapifyItem,
+  hasCityOrUfOrCep,
   inferCityContextFromOrigin,
   preserveHouseNumber,
   splitAddressAndNote,
@@ -45,29 +46,6 @@ function isValidCoord(
     value >= min &&
     value <= max
   );
-}
-
-function hasCityOrUfOrCep(address: string, originCity: string | null): boolean {
-  if (/\b\d{5}-?\d{3}\b/.test(address)) return true;
-  if (
-    /[-,]\s*(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)\b/i.test(
-      address
-    )
-  ) {
-    return true;
-  }
-  if (!originCity) return true;
-  const cityOnly = originCity.split("-")[0]?.trim().toLowerCase();
-  if (!cityOnly) return true;
-  return address
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .includes(
-      cityOnly
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-    );
 }
 
 export async function POST(request: NextRequest) {

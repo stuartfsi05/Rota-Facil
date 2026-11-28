@@ -63,7 +63,11 @@ function writeCacheStore(store: GeoCacheStore): void {
   }
 }
 
-function normalizeKey(text: string, near?: Coordinates | null): string {
+function normalizeKey(
+  text: string,
+  near?: Coordinates | null,
+  contextHint?: string | null
+): string {
   const normText = text
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -73,7 +77,14 @@ function normalizeKey(text: string, near?: Coordinates | null): string {
   const nearPart = near
     ? `${near.lat.toFixed(1)},${near.lon.toFixed(1)}`
     : "br";
-  return `${nearPart}|${normText}`;
+  const ctxPart = contextHint
+    ? contextHint
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .trim()
+    : "";
+  return ctxPart ? `${nearPart}|${ctxPart}|${normText}` : `${nearPart}|${normText}`;
 }
 
 function pruneMap<T>(
@@ -93,10 +104,11 @@ function pruneMap<T>(
 
 export function getCachedAutocomplete(
   query: string,
-  near?: Coordinates | null
+  near?: Coordinates | null,
+  contextHint?: string | null
 ): AddressSuggestion[] | null {
   const store = readCacheStore();
-  const key = normalizeKey(query, near);
+  const key = normalizeKey(query, near, contextHint);
   const entry = store.autocomplete[key];
   if (!entry || Date.now() - entry.savedAt > CACHE_TTL_MS) {
     return null;
@@ -107,11 +119,12 @@ export function getCachedAutocomplete(
 export function setCachedAutocomplete(
   query: string,
   near: Coordinates | null | undefined,
-  suggestions: AddressSuggestion[]
+  suggestions: AddressSuggestion[],
+  contextHint?: string | null
 ): void {
   if (suggestions.length === 0) return;
   const store = readCacheStore();
-  const key = normalizeKey(query, near);
+  const key = normalizeKey(query, near, contextHint);
   store.autocomplete[key] = { value: suggestions, savedAt: Date.now() };
   store.autocomplete = pruneMap(store.autocomplete, MAX_CACHE_ENTRIES);
   writeCacheStore(store);

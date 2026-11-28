@@ -33,10 +33,11 @@ import {
   setCachedAutocomplete,
 } from "@/lib/geocodeCache";
 import { resolveEffectiveStartPoint } from "@/lib/reoptimizeHelper";
-import { estimateRoadMetrics } from "@/lib/routeFallback";
+import { attachEstimatedLegs } from "@/lib/routeFallback";
 import type {
   AddressSuggestion,
   AutocompleteResponse,
+  GeocodeBatchResponse,
   OptimizeRouteResponse,
   OrderMode,
   OriginPoint,
@@ -57,7 +58,12 @@ interface StepStopsProps {
   onRestoreStop: (stop: RouteStop, index: number) => void;
   onMoveStop: (id: string, direction: "up" | "down") => void;
   onUpdateStopNote: (id: string, note: string) => void;
-  onUpdateStopAddress: (id: string, formatted: string, rawInput?: string) => void;
+  onUpdateStopAddress: (
+    id: string,
+    formatted: string,
+    rawInput?: string,
+    coords?: { lat: number; lon: number; approximatePosition?: boolean }
+  ) => void;
   onToggleReturnToOrigin: (value: boolean) => void;
   onRouteOptimized: (orderedStops: RouteStop[], summary: RouteSummary) => void;
 }
@@ -145,6 +151,9 @@ export function StepStops({
   const [missingNumberDrafts, setMissingNumberDrafts] = useState<
     Record<string, string>
   >({});
+  const [regeocodingStopId, setRegeocodingStopId] = useState<string | null>(
+    null
+  );
   const [expandedNotes, setExpandedNotes] = useState<Record<string, boolean>>(
     {}
   );
@@ -197,7 +206,7 @@ export function StepStops({
     const { cleanAddress } = splitAddressAndNote(trimmed);
     const searchQuery = cleanAddress.length >= 3 ? cleanAddress : trimmed;
 
-    const cached = getCachedAutocomplete(searchQuery, origin);
+    const cached = getCachedAutocomplete(searchQuery, origin, origin.label);
     if (cached) {
       const timer = window.setTimeout(() => {
         setSuggestions(cached);
@@ -216,6 +225,7 @@ export function StepStops({
           text: searchQuery,
           lat: String(origin.lat),
           lon: String(origin.lon),
+          originLabel: origin.label,
         });
         const res = await fetch(`/api/autocomplete?${params.toString()}`, {
           signal: controller.signal,
@@ -232,7 +242,7 @@ export function StepStops({
           setSuggestions(list);
           setHasSearched(true);
           if (list.length > 0) {
-            setCachedAutocomplete(searchQuery, origin, list);
+            setCachedAutocomplete(searchQuery, origin, list, origin.label);
           }
         }
       } catch (err) {
@@ -380,20 +390,55 @@ export function StepStops({
     }
   }
 
-  function handleApplyHouseNumber(stop: RouteStop) {
+  async function handleApplyHouseNumber(stop: RouteStop) {
     const draft = (missingNumberDrafts[stop.id] ?? "").trim();
     if (!draft) return;
-    const updated = preserveHouseNumber(
-      `${stop.formatted}, ${draft}`,
+
+    const queryWithNumber = `${stop.formatted}, ${draft}`;
+    const fallbackText = preserveHouseNumber(
+      queryWithNumber,
       stop.formatted,
       draft
     );
-    onUpdateStopAddress(stop.id, updated, `${stop.rawInput}, ${draft}`);
-    setMissingNumberDrafts((prev) => {
-      const next = { ...prev };
-      delete next[stop.id];
-      return next;
-    });
+
+    setRegeocodingStopId(stop.id);
+    try {
+      const res = await fetch("/api/geocode-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lines: [queryWithNumber],
+          biasLat: origin.lat,
+          biasLon: origin.lon,
+          originLabel: origin.label,
+        }),
+      });
+      const data = (await res.json()) as GeocodeBatchResponse;
+      const matched = res.ok ? data.found?.[0] : undefined;
+      if (matched) {
+        onUpdateStopAddress(
+          stop.id,
+          preserveHouseNumber(queryWithNumber, matched.formatted, draft),
+          `${stop.rawInput}, ${draft}`,
+          {
+            lat: matched.lat,
+            lon: matched.lon,
+            approximatePosition: Boolean(matched.approximatePosition),
+          }
+        );
+      } else {
+        onUpdateStopAddress(stop.id, fallbackText, `${stop.rawInput}, ${draft}`);
+      }
+    } catch {
+      onUpdateStopAddress(stop.id, fallbackText, `${stop.rawInput}, ${draft}`);
+    } finally {
+      setRegeocodingStopId(null);
+      setMissingNumberDrafts((prev) => {
+        const next = { ...prev };
+        delete next[stop.id];
+        return next;
+      });
+    }
   }
 
   async function handleOptimizeRoute() {
@@ -407,62 +452,68 @@ export function StepStops({
     try {
       const { startPoint, returnDestination } =
         await resolveEffectiveStartPoint(origin, stops);
+      const isManual = orderMode === "manual" && stopsToOptimize.length > 1;
 
-      if (orderMode === "manual" && stopsToOptimize.length > 1) {
-        const manualOrdered = stopsToOptimize.map((stop, idx) => ({
-          ...stop,
-          sequenceNumber: idx + 1,
-        }));
-        const metrics = estimateRoadMetrics(
-          startPoint,
-          manualOrdered,
-          returnToOrigin,
-          returnDestination
-        );
-        onRouteOptimized(manualOrdered, {
-          totalDistanceKm: metrics.totalDistanceKm,
-          totalTimeMin: metrics.totalTimeMin,
-          usedFallback: false,
+      try {
+        const res = await fetch("/api/optimize-route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: startPoint,
+            returnToOrigin,
+            returnDestination,
+            preserveOrder: isManual,
+            stops: stopsToOptimize,
+          }),
         });
-        return;
-      }
 
-      const res = await fetch("/api/optimize-route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin: startPoint,
-          returnToOrigin,
-          returnDestination,
-          stops: stopsToOptimize,
-        }),
-      });
+        const data = (await res.json()) as OptimizeRouteResponse;
+        if (!res.ok || !Array.isArray(data.orderedStops)) {
+          setOptimizeError(
+            data.error ||
+              "Não conseguimos calcular seu roteiro agora. Tente novamente."
+          );
+          return;
+        }
 
-      const data = (await res.json()) as OptimizeRouteResponse;
-      if (!res.ok || !Array.isArray(data.orderedStops)) {
+        onRouteOptimized(data.orderedStops, {
+          totalDistanceKm: data.totalDistanceKm,
+          totalTimeMin: data.totalTimeMin,
+          usedFallback: data.usedFallback,
+          returnLegDistanceKm: data.returnLegDistanceKm,
+          returnLegDurationMin: data.returnLegDurationMin,
+          optimizationSource: data.optimizationSource,
+        });
+      } catch {
+        if (isManual) {
+          const manualFallback = attachEstimatedLegs(
+            startPoint,
+            stopsToOptimize,
+            returnToOrigin,
+            returnDestination
+          );
+          onRouteOptimized(manualFallback.orderedStops, {
+            totalDistanceKm: manualFallback.totalDistanceKm,
+            totalTimeMin: manualFallback.totalTimeMin,
+            usedFallback: true,
+            returnLegDistanceKm: manualFallback.returnLegDistanceKm,
+            returnLegDurationMin: manualFallback.returnLegDurationMin,
+            optimizationSource: "manual",
+          });
+          return;
+        }
         setOptimizeError(
-          data.error ||
-            "Não conseguimos calcular seu roteiro agora. Tente novamente."
+          "Falha na conexão ao calcular a rota. Tente tocar no botão novamente."
         );
-        return;
       }
-
-      onRouteOptimized(data.orderedStops, {
-        totalDistanceKm: data.totalDistanceKm,
-        totalTimeMin: data.totalTimeMin,
-        usedFallback: data.usedFallback,
-      });
-    } catch {
-      setOptimizeError(
-        "Falha na conexão ao calcular a rota. Tente tocar no botão novamente."
-      );
     } finally {
       setIsOptimizing(false);
     }
   }
 
   const totalCount = stops.length;
-  const stopsLabel = totalCount === 1 ? "1 parada" : `${totalCount} paradas`;
+  const deliveriesLabel =
+    totalCount === 1 ? "1 entrega" : `${totalCount} entregas`;
   const showEmptySearch =
     hasSearched &&
     !isSearching &&
@@ -749,6 +800,11 @@ export function StepStops({
                   Manter minha ordem
                 </button>
               </div>
+              <p className="px-1 pt-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                {orderMode === "auto"
+                  ? "Calculamos automaticamente o caminho mais rápido pelas ruas."
+                  : "Seguimos exatamente a sequência que você montar nas setas ↑↓."}
+              </p>
             </div>
           )}
 
@@ -833,9 +889,13 @@ export function StepStops({
                     />
                     <button
                       type="button"
+                      disabled={regeocodingStopId === stop.id}
                       onClick={() => handleApplyHouseNumber(stop)}
-                      className="min-h-[44px] rounded-lg bg-amber-500 px-3 text-sm font-extrabold text-slate-950 active:scale-[0.98]"
+                      className="flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-amber-500 px-3 text-sm font-extrabold text-slate-950 active:scale-[0.98] disabled:opacity-70"
                     >
+                      {regeocodingStopId === stop.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : null}
                       Incluir nº
                     </button>
                   </div>
@@ -882,33 +942,35 @@ export function StepStops({
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={returnToOrigin}
-          onClick={() => onToggleReturnToOrigin(!returnToOrigin)}
-          className="flex min-h-[48px] w-full items-center justify-between gap-3 text-left"
-        >
-          <span className="text-base font-bold text-slate-900 dark:text-slate-50">
-            Voltar para o ponto de saída no final
-          </span>
-          <span
-            aria-hidden="true"
-            className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full transition-colors ${
-              returnToOrigin
-                ? "bg-emerald-600"
-                : "bg-slate-300 dark:bg-slate-700"
-            }`}
+      {totalCount > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={returnToOrigin}
+            onClick={() => onToggleReturnToOrigin(!returnToOrigin)}
+            className="flex min-h-[48px] w-full items-center justify-between gap-3 text-left"
           >
+            <span className="text-base font-bold text-slate-900 dark:text-slate-50">
+              Voltar para o ponto de saída no final
+            </span>
             <span
-              className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
-                returnToOrigin ? "translate-x-7" : "translate-x-1"
+              aria-hidden="true"
+              className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full transition-colors ${
+                returnToOrigin
+                  ? "bg-emerald-600"
+                  : "bg-slate-300 dark:bg-slate-700"
               }`}
-            />
-          </span>
-        </button>
-      </div>
+            >
+              <span
+                className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+                  returnToOrigin ? "translate-x-7" : "translate-x-1"
+                }`}
+              />
+            </span>
+          </button>
+        </div>
+      )}
 
       {removedStopToast && (
         <div className="fixed inset-x-0 bottom-24 z-30 px-3">
@@ -957,9 +1019,11 @@ export function StepStops({
               <>
                 <RouteIcon className="h-6 w-6 shrink-0" aria-hidden="true" />
                 <span>
-                  {orderMode === "manual" && totalCount > 1
-                    ? `USAR MINHA ORDEM (${stopsLabel})`
-                    : `MONTAR MEU ROTEIRO (${stopsLabel})`}
+                  {totalCount === 0
+                    ? "Adicione pelo menos 1 entrega acima"
+                    : orderMode === "manual" && totalCount > 1
+                    ? `USAR MINHA ORDEM (${deliveriesLabel})`
+                    : `OTIMIZAR MINHA ROTA (${deliveriesLabel})`}
                 </span>
               </>
             )}
